@@ -1,0 +1,589 @@
+using System.Text.Json;
+using Azure.Data.Tables;
+using Azure.Identity;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.FileProviders;
+using TeamsSupport.Web;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = 4 * 1024 * 1024;
+});
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    options.SerializerOptions.DefaultIgnoreCondition =
+        System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+});
+builder.Services.AddHttpClient<IGraphClient, GraphClient>();
+
+var clientId = Identifier("API_CLIENT_ID");
+var tenantId = Identifier("TENANT_ID");
+var resourceUri = ApiResource("API_RESOURCE_URI", clientId);
+var authConfiguration = new AuthConfiguration(
+    tenantId,
+    clientId,
+    resourceUri,
+    Identifier("AGENT_PRINCIPAL_ID"),
+    OptionalIdentifier("AGENT_CLIENT_ID"));
+var mode = Environment.GetEnvironmentVariable("SUPPORT_LOCAL") ?? "0";
+if (mode is not ("0" or "1"))
+{
+    throw new InvalidOperationException("SUPPORT_LOCAL must be 0 or 1.");
+}
+var local = mode == "1";
+var localServiceToken = local ? Required("LOCAL_SERVICE_TOKEN") : null;
+var authenticator = new Authenticator(
+    authConfiguration,
+    localServiceToken,
+    Required("COMPANION_SESSION_SECRET"));
+
+var tableName = Environment.GetEnvironmentVariable("TABLE_NAME") ?? "SupportSessions";
+TableClient table;
+if (local)
+{
+    table = new TableClient("UseDevelopmentStorage=true", tableName);
+    await table.CreateIfNotExistsAsync();
+}
+else
+{
+    table = new TableClient(
+        new Uri(Required("STORAGE_ACCOUNT_URL")),
+        tableName,
+        new DefaultAzureCredential());
+}
+
+var broker = new Broker(new AzureTableSessionStore(table, tenantId), tenantId);
+await broker.RecoverAsync();
+var graphConfiguration = new GraphConfiguration(
+    tenantId,
+    clientId,
+    Required("API_CLIENT_SECRET"),
+    Identifier("TEAMS_APP_ID"));
+builder.Services.AddSingleton(graphConfiguration);
+builder.Services.AddSingleton(authenticator);
+builder.Services.AddSingleton(broker);
+
+var app = builder.Build();
+var publicUrl = Environment.GetEnvironmentVariable("PUBLIC_URL");
+var production = app.Environment.IsProduction();
+Uri? developmentOrigin = null;
+if (!production && Uri.TryCreate(publicUrl, UriKind.Absolute, out var configuredOrigin) &&
+    configuredOrigin.Host is "localhost" or "127.0.0.1" or "::1")
+{
+    developmentOrigin = new Uri(configuredOrigin.GetLeftPart(UriPartial.Authority));
+}
+
+app.UseExceptionHandler(handler =>
+{
+    handler.Run(async context =>
+    {
+        var feature = context.Features.Get<
+            Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
+        await WriteErrorAsync(context,
+            feature?.Error ?? new InvalidOperationException());
+    });
+});
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["Cache-Control"] = "no-store";
+
+    var origin = context.Request.Headers.Origin.ToString();
+    var expected = Uri.TryCreate(publicUrl, UriKind.Absolute, out var configured)
+        ? configured.GetLeftPart(UriPartial.Authority)
+        : $"{context.Request.Scheme}://{context.Request.Host}";
+    if (!string.IsNullOrEmpty(origin) &&
+        origin != expected &&
+        origin != developmentOrigin?.GetLeftPart(UriPartial.Authority))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "origin_not_allowed",
+            message = "This origin is not allowed.",
+        });
+        return;
+    }
+    if (!string.IsNullOrEmpty(origin) &&
+        origin == developmentOrigin?.GetLeftPart(UriPartial.Authority))
+    {
+        context.Response.Headers.AccessControlAllowOrigin = origin;
+        context.Response.Headers.AccessControlAllowMethods = "GET,POST,OPTIONS";
+        context.Response.Headers.AccessControlAllowHeaders =
+            "Authorization,Content-Type,X-Capture-Generation";
+        context.Response.Headers.Vary = "Origin";
+    }
+    if (HttpMethods.IsOptions(context.Request.Method))
+    {
+        context.Response.StatusCode = StatusCodes.Status204NoContent;
+        return;
+    }
+    await next();
+});
+
+app.Use(async (context, next) =>
+{
+    var service = context.Request.Path.StartsWithSegments("/internal");
+    var api = context.Request.Path.StartsWithSegments("/api");
+    var isPublic = context.Request.Path == "/api/config" ||
+                   context.Request.Path == "/api/handoff/redeem";
+    if ((!api && !service) || isPublic)
+    {
+        await next();
+        return;
+    }
+
+    try
+    {
+        Owner owner;
+        var authorization = context.Request.Headers.Authorization.ToString();
+        if (!service && string.IsNullOrEmpty(authorization))
+        {
+            context.Request.Cookies.TryGetValue(
+                Authenticator.CompanionCookieName, out var companion);
+            owner = authenticator.AuthenticateCompanion(companion);
+        }
+        else
+        {
+            owner = await authenticator.AuthenticateAsync(
+                authorization, service, context.RequestAborted);
+        }
+        context.Items[nameof(Owner)] = owner;
+        await next();
+    }
+    catch (Exception error)
+    {
+        await WriteErrorAsync(context, error);
+    }
+});
+
+app.MapGet("/healthz", () => Results.Json(new { status = "ok" }));
+app.MapGet("/api/config", () => Results.Json(new
+{
+    tenantId,
+    clientId,
+    scope = $"{resourceUri}/access_as_user",
+}));
+
+app.MapPost("/api/handoff/redeem", async (
+    HttpContext context,
+    PairingRequest input,
+    Broker service,
+    Authenticator auth,
+    CancellationToken cancellationToken) =>
+{
+    var redeemed = await service.RedeemAsync(
+        Text(input.PairingCode, "pairingCode", 128), cancellationToken);
+    context.Response.Cookies.Append(
+        Authenticator.CompanionCookieName,
+        auth.IssueCompanion(redeemed.Owner),
+        new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Lax,
+            Path = "/api",
+            MaxAge = TimeSpan.FromHours(2),
+        });
+    return Results.Json(redeemed.Session);
+});
+
+app.MapGet("/api/session", async (
+    HttpContext context, Broker service, CancellationToken cancellationToken) =>
+    Results.Json(await service.SessionAsync(OwnerOf(context), cancellationToken)));
+
+app.MapPost("/api/handoff", async (
+    HttpContext context, Broker service, CancellationToken cancellationToken) =>
+    Results.Json(await service.HandoffAsync(OwnerOf(context), cancellationToken)));
+
+app.MapPost("/api/pair", async (
+    HttpContext context,
+    PairingRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+    Results.Json(await service.PairAsync(
+        OwnerOf(context),
+        Text(input.PairingCode, "pairingCode", 128),
+        cancellationToken)));
+
+app.MapPost("/api/sharing", async (
+    HttpContext context,
+    SharingRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+    Results.Json(await service.SharingAsync(
+        OwnerOf(context), input.Sharing, cancellationToken)));
+
+app.MapPost("/api/graph/request", async (
+    HttpContext context, Broker service, CancellationToken cancellationToken) =>
+    Results.Json(
+        await service.RequestGraphPostAsync(OwnerOf(context), cancellationToken),
+        statusCode: StatusCodes.Status202Accepted));
+
+app.MapPost("/api/graph/cancel", async (
+    HttpContext context,
+    GraphRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+    Results.Json(await service.CancelGraphPostAsync(
+        OwnerOf(context), Uuid(input.RequestId), cancellationToken: cancellationToken)));
+
+app.MapPost("/api/graph/post", async (
+    HttpContext context,
+    GraphRequest input,
+    Broker service,
+    IGraphClient graph,
+    ILogger<Program> logger,
+    CancellationToken cancellationToken) =>
+{
+    var requestId = Uuid(input.RequestId);
+    var assertion = Bearer(context);
+    var postingOwner = await service.ClaimGraphPostAsync(
+        OwnerOf(context), requestId, cancellationToken);
+    try
+    {
+        var chatId = await graph.ResolveChatAsync(
+            assertion, postingOwner.UserId, cancellationToken);
+        await service.CheckGraphPostAsync(postingOwner, requestId, cancellationToken);
+        var screenshot = await service.SnapshotAsync(postingOwner, cancellationToken);
+        await service.CheckGraphPostAsync(postingOwner, requestId, cancellationToken);
+        var messageId = await graph.PostScreenshotAsync(
+            assertion, chatId, screenshot, cancellationToken);
+        await service.RememberPostedFrameAsync(
+            postingOwner, messageId, screenshot, cancellationToken);
+        logger.LogInformation("screenshot_posted");
+        return Results.Json(
+            await service.FinishGraphPostAsync(
+                postingOwner, requestId, cancellationToken),
+            statusCode: StatusCodes.Status201Created);
+    }
+    catch (Exception error)
+    {
+        logger.LogWarning("screenshot_post_failed code={Code} status={Status}",
+            error is ApiException apiError ? apiError.Code : "unexpected_error",
+            error is ApiException apiFailure ? apiFailure.StatusCode : 500);
+        await service.CancelGraphPostAsync(
+            postingOwner,
+            requestId,
+            error is ApiException safeError
+                ? safeError.Message
+                : "Screenshot posting failed. Check Teams before retrying.",
+            CancellationToken.None);
+        throw;
+    }
+});
+
+app.MapPost("/api/frames/{captureId}", async (
+    HttpContext context,
+    string captureId,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+    if (feature is not null && !feature.IsReadOnly)
+    {
+        feature.MaxRequestBodySize = 4 * 1024 * 1024;
+    }
+    var generationValue = context.Request.Headers["X-Capture-Generation"].ToString();
+    if (!int.TryParse(generationValue, out var generation) || generation < 0)
+    {
+        throw ApiException.Invalid(
+            "X-Capture-Generation must be a nonnegative integer.");
+    }
+    if (context.Request.ContentType?.Split(';')[0] is not ("image/jpeg" or "image/png"))
+    {
+        throw ApiException.Invalid("A binary JPEG or PNG body is required.");
+    }
+    await using var memory = new MemoryStream();
+    await context.Request.Body.CopyToAsync(memory, cancellationToken);
+    await service.UploadAsync(
+        OwnerOf(context),
+        Uuid(captureId),
+        generation,
+        memory.ToArray(),
+        context.Request.ContentType.Split(';')[0],
+        cancellationToken);
+    return Results.NoContent();
+}).DisableAntiforgery();
+
+app.MapPost("/api/end", async (
+    HttpContext context, Broker service, CancellationToken cancellationToken) =>
+{
+    await service.EndAsync(OwnerOf(context), cancellationToken);
+    context.Response.Cookies.Delete(
+        Authenticator.CompanionCookieName,
+        new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Lax,
+            Path = "/api",
+        });
+    return Results.NoContent();
+});
+
+app.MapPost("/internal/bind", async (
+    BindRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    if (input.ConversationReference.ValueKind != JsonValueKind.Object ||
+        input.ConversationReference.GetRawText().Length > 4000)
+    {
+        throw ApiException.Invalid(
+            "A bounded conversationReference object is required.");
+    }
+    return Results.Json(await service.BindConversationAsync(
+        Uuid(input.TenantId),
+        Uuid(input.UserId),
+        input.ConversationReference,
+        Text(input.ActivityId, "activityId", 256),
+        Text(input.Text, "text", 4000),
+        input.Analyze,
+        input.ExpectedSessionId is null ? null : Uuid(input.ExpectedSessionId),
+        cancellationToken));
+});
+
+app.MapPost("/internal/messages/{messageId}/frame", async (
+    string messageId,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    var frame = await service.ClaimPostedFrameAsync(
+        Text(messageId, "messageId", 256), cancellationToken);
+    return Results.Bytes(frame.Bytes, frame.Type);
+});
+
+app.MapGet("/internal/sessions/{id}", async (
+    string id, Broker service, CancellationToken cancellationToken) =>
+    Results.Json(await service.InternalSessionAsync(Uuid(id), cancellationToken)));
+
+app.MapGet("/internal/sessions/{id}/commands/{commandId}", async (
+    string id,
+    string commandId,
+    Broker service,
+    CancellationToken cancellationToken) =>
+    Results.Json(await service.GetCommandAsync(
+        Uuid(id), Uuid(commandId), cancellationToken)));
+
+app.MapPost("/internal/sessions/{id}/commands/{commandId}/claim", async (
+    string id,
+    string commandId,
+    Broker service,
+    CancellationToken cancellationToken) =>
+    Results.Json(await service.ClaimAsync(
+        Uuid(id), Uuid(commandId), cancellationToken)));
+
+app.MapPost("/internal/sessions/{id}/commands/{commandId}/complete", async (
+    string id,
+    string commandId,
+    CompleteRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    await service.CompleteAsync(
+        Uuid(id), Uuid(commandId), Text(input.Text, "text", 4000), cancellationToken);
+    return Results.NoContent();
+});
+
+app.MapPost("/internal/sessions/{id}/commands/{commandId}/fail", async (
+    string id,
+    string commandId,
+    FailureRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    await service.FailAsync(
+        Uuid(id), Uuid(commandId), Text(input.Message, "message", 512),
+        cancellationToken);
+    return Results.NoContent();
+});
+
+app.MapPost("/internal/sessions/{id}/commands/{commandId}/delivery", async (
+    string id,
+    string commandId,
+    DeliveryRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    if (input.Status is not ("sent" or "failed" or "uncertain"))
+    {
+        throw ApiException.Invalid("A valid delivery status is required.");
+    }
+    await service.DeliveryAsync(
+        Uuid(id), Uuid(commandId), input.Status, cancellationToken);
+    return Results.NoContent();
+});
+
+app.MapPost("/internal/sessions/{id}/capture", async (
+    string id,
+    CaptureRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    var frame = await service.CaptureAsync(
+        Uuid(id), Uuid(input.CommandId), cancellationToken);
+    return Results.Bytes(frame.Bytes, frame.Type);
+});
+
+app.MapFallback("/api/{**path}", () =>
+    Results.Json(new { error = "not_found", message = "Route not found." },
+        statusCode: StatusCodes.Status404NotFound));
+app.MapFallback("/internal/{**path}", () =>
+    Results.Json(new { error = "not_found", message = "Route not found." },
+        statusCode: StatusCodes.Status404NotFound));
+
+var reactDist = Environment.GetEnvironmentVariable("WEB_DIST");
+if (string.IsNullOrWhiteSpace(reactDist))
+{
+    reactDist = Directory.Exists(app.Environment.WebRootPath)
+        ? app.Environment.WebRootPath
+        : Path.GetFullPath(Path.Combine(
+            app.Environment.ContentRootPath, "..", "..", "web", "dist"));
+}
+else
+{
+    reactDist = Path.GetFullPath(reactDist);
+}
+if (Directory.Exists(reactDist))
+{
+    app.UseDefaultFiles(new DefaultFilesOptions
+    {
+        FileProvider = new PhysicalFileProvider(reactDist),
+    });
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new PhysicalFileProvider(reactDist),
+    });
+    app.MapFallbackToFile("{**path:nonfile}", "index.html", new StaticFileOptions
+    {
+        FileProvider = new PhysicalFileProvider(reactDist),
+    });
+}
+
+await app.RunAsync();
+
+static string Required(string name) =>
+    Environment.GetEnvironmentVariable(name)?.Trim() is { Length: > 0 } value
+        ? value
+        : throw new InvalidOperationException(
+            $"Missing required configuration: {name}");
+
+static string Identifier(string name)
+{
+    var value = Required(name);
+    return Guid.TryParse(value, out _)
+        ? value
+        : throw new InvalidOperationException(
+            $"Invalid identifier configuration: {name}");
+}
+
+static string? OptionalIdentifier(string name) =>
+    string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))
+        ? null
+        : Identifier(name);
+
+static string ApiResource(string name, string clientId)
+{
+    var value = Required(name);
+    return value.StartsWith("api://", StringComparison.Ordinal) &&
+           value.EndsWith($"/{clientId}", StringComparison.Ordinal) &&
+           value.Length <= 512
+        ? value
+        : throw new InvalidOperationException(
+            $"Invalid API resource configuration: {name}");
+}
+
+static Owner OwnerOf(HttpContext context) =>
+    context.Items[nameof(Owner)] as Owner ??
+    throw new ApiException(401, "unauthorized",
+        "A valid access token with the required permissions is required.");
+
+static string Text(string? value, string name, int maximum)
+{
+    value = value?.Trim();
+    return !string.IsNullOrEmpty(value) && value.Length <= maximum
+        ? value
+        : throw ApiException.Invalid(
+            $"{name} must contain 1-{maximum} characters.");
+}
+
+static string Uuid(string? value) =>
+    Guid.TryParse(value, out _)
+        ? value!
+        : throw ApiException.Invalid("A valid UUID is required.");
+
+static string Bearer(HttpContext context)
+{
+    var value = context.Request.Headers.Authorization.ToString();
+    return value.StartsWith("Bearer ", StringComparison.Ordinal) &&
+           value.Length > 7
+        ? value[7..]
+        : throw new ApiException(401, "authentication_required",
+            "Teams sign-in is required.");
+}
+
+static async Task WriteErrorAsync(HttpContext context, Exception error)
+{
+    if (context.Response.HasStarted)
+    {
+        return;
+    }
+    context.Response.Clear();
+    if (error is ApiException apiError)
+    {
+        context.Response.StatusCode = apiError.StatusCode;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = apiError.Code,
+            message = apiError.Message,
+        });
+        return;
+    }
+    if (error is BadHttpRequestException requestError)
+    {
+        context.Response.StatusCode = requestError.StatusCode;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = requestError.StatusCode == 413
+                ? "payload_too_large"
+                : "invalid_request",
+            message = requestError.StatusCode == 413
+                ? "Request exceeds the size limit."
+                : "Invalid request body.",
+        });
+        return;
+    }
+    context.RequestServices.GetRequiredService<ILogger<Program>>().LogError(
+        error,
+        "request_failed method={Method} path={Path} trace_id={TraceId}",
+        context.Request.Method, context.Request.Path, context.TraceIdentifier);
+    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    await context.Response.WriteAsJsonAsync(new
+    {
+        error = "server_error",
+        message = "The request could not be completed. Please try again.",
+    });
+}
+
+public sealed record PairingRequest(string? PairingCode);
+public sealed record SharingRequest(bool Sharing);
+public sealed record GraphRequest(string? RequestId);
+public sealed record CompleteRequest(string? Text);
+public sealed record FailureRequest(string? Message);
+public sealed record DeliveryRequest(string? Status);
+public sealed record CaptureRequest(string? CommandId);
+public sealed record BindRequest(
+    string? TenantId,
+    string? UserId,
+    JsonElement ConversationReference,
+    string? ActivityId,
+    string? Text,
+    bool Analyze = false,
+    string? ExpectedSessionId = null);
+
+public partial class Program;

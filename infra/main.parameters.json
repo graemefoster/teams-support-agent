@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {"value": "${AZURE_LOCATION}"},
+    "webAppName": {"value": "${SERVICE_BROKER_RESOURCE_NAME}"},
+    "foundryAccountName": {"value": "${FOUNDRY_ACCOUNT_NAME}"},
+    "agentPrincipalId": {"value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"}
+  }
+}

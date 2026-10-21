@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: teams-support-agent
+services:
+  ai-project:
+    host: azure.ai.project
+    endpoint: ${FOUNDRY_PROJECT_ENDPOINT}
+  support-agent:
+    host: azure.ai.agent
+    project: src/agent/dotnet
+    language: csharp
+    uses:
+      - ai-project
+    kind: hosted
+    name: teams-support-agent
+    displayName: Teams Support
+    description: On-demand screen-aware support with a connected browser companion.
+    codeConfiguration:
+      runtime: dotnet_10
+      entryPoint: SupportAgent.dll
+    protocols:
+      - protocol: activity
+        version: 2.0.0
+    agentEndpoint:
+      protocols:
+        - activity
+      authorizationSchemes:
+        - type: BotServiceRbac
+    env:
+      TENANT_ID: ${AZURE_TENANT_ID}
+      API_CLIENT_ID: ${API_CLIENT_ID}
+      BROKER_URL: ${BROKER_URL}
+      PUBLIC_URL: ${PUBLIC_URL}
+      MODEL_ENDPOINT: ${MODEL_ENDPOINT}
+      MODEL_DEPLOYMENT: gpt-5.4
+      Connections__ServiceConnection__Settings__ClientId: ${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_CLIENT_ID}
+      Connections__ServiceConnection__Settings__AuthorityEndpoint: https://login.microsoftonline.com/${AZURE_TENANT_ID}
+      ASPNETCORE_URLS: http://0.0.0.0:8088
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+  broker:
+    host: appservice
+    project: src/broker/dotnet
+    language: csharp
+    resourceName: ${SERVICE_BROKER_RESOURCE_NAME}
+    env:
+      TENANT_ID: ${AZURE_TENANT_ID}
+      API_CLIENT_ID: ${API_CLIENT_ID}
+      TEAMS_APP_ID: ${TEAMS_APP_ID}
+      API_RESOURCE_URI: ${API_RESOURCE_URI}
+      AGENT_PRINCIPAL_ID: ${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}
+      AGENT_CLIENT_ID: ${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_CLIENT_ID}
+      STORAGE_ACCOUNT_URL: ${STORAGE_ACCOUNT_URL}
+      PUBLIC_URL: ${PUBLIC_URL}
+      NODE_ENV: production
+      SUPPORT_LOCAL: '0'
+      AZURE_CLIENT_ID: ${BROKER_CLIENT_ID}
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      SCM_DO_BUILD_DURING_DEPLOYMENT: 'false'
+      ENABLE_ORYX_BUILD: 'false'
+infra:
+  provider: bicep

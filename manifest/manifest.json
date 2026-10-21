@@ -1,0 +1,76 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.30/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.30",
+  "version": "1.0.1",
+  "id": "11111111-1111-4111-8111-111111111111",
+  "developer": {
+    "name": "Teams Support Demo",
+    "websiteUrl": "https://support.example.com",
+    "privacyUrl": "https://support.example.com/privacy.html",
+    "termsOfUseUrl": "https://support.example.com/terms.html"
+  },
+  "name": {
+    "short": "Teams Support",
+    "full": "Teams Support"
+  },
+  "description": {
+    "short": "On-demand screen-aware support in Teams.",
+    "full": "Chat with the support bot and use the Live session tab for the read-only transcript. Open the browser companion to explicitly share a screen. The bot provides guidance only and cannot control your desktop."
+  },
+  "icons": {
+    "outline": "outline.png",
+    "color": "color.png"
+  },
+  "accentColor": "#235747",
+  "bots": [
+    {
+      "botId": "22222222-2222-4222-8222-222222222222",
+      "scopes": [
+        "personal"
+      ],
+      "supportsFiles": false,
+      "isNotificationOnly": false
+    }
+  ],
+  "copilotAgents": {
+    "customEngineAgents": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "type": "bot",
+        "disclaimer": {
+          "text": "This support agent provides guidance and can inspect a screen only after you explicitly share it and request analysis. It cannot control your device."
+        }
+      }
+    ]
+  },
+  "staticTabs": [
+    {
+      "entityId": "conversations",
+      "scopes": [
+        "personal"
+      ]
+    },
+    {
+      "entityId": "livesession",
+      "name": "Live session",
+      "contentUrl": "https://support.example.com/",
+      "websiteUrl": "https://support.example.com/",
+      "scopes": [
+        "personal"
+      ]
+    }
+  ],
+  "permissions": [
+    "identity"
+  ],
+  "validDomains": [
+    "support.example.com",
+    "agent.example.com",
+    "*.botframework.com"
+  ],
+  "webApplicationInfo": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "resource": "api://support.example.com/33333333-3333-4333-8333-333333333333"
+  },
+  "defaultInstallScope": "personal"
+}

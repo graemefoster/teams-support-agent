@@ -1,0 +1,92 @@
+targetScope = 'resourceGroup'
+
+param location string = resourceGroup().location
+param webAppName string
+param foundryAccountName string
+param agentPrincipalId string
+
+var suffix = uniqueString(resourceGroup().id, 'teams-support')
+
+resource webApp 'Microsoft.Web/sites@2023-12-01' existing = {
+  name: webAppName
+}
+
+resource webAppRuntime 'Microsoft.Web/sites/config@2023-12-01' = {
+  parent: webApp
+  name: 'web'
+  properties: {
+    linuxFxVersion: 'DOTNETCORE|10.0'
+    appCommandLine: 'dotnet SupportWeb.dll'
+    alwaysOn: true
+    http20Enabled: true
+    minTlsVersion: '1.2'
+  }
+}
+
+resource foundry 'Microsoft.CognitiveServices/accounts@2023-05-01' existing = {
+  name: foundryAccountName
+}
+
+var openAiUserRoleId = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
+
+resource agentModelAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(foundry.id, agentPrincipalId, openAiUserRoleId)
+  scope: foundry
+  properties: {
+    principalId: agentPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', openAiUserRoleId)
+  }
+}
+
+resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: 'tssupport${suffix}'
+  location: location
+  kind: 'StorageV2'
+  sku: { name: 'Standard_LRS' }
+  tags: {
+    SecurityControl: 'Ignore'
+  }
+  properties: {
+    minimumTlsVersion: 'TLS1_2'
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    publicNetworkAccess: 'Enabled'
+    supportsHttpsTrafficOnly: true
+  }
+}
+
+resource tableService 'Microsoft.Storage/storageAccounts/tableServices@2023-05-01' existing = {
+  parent: storage
+  name: 'default'
+}
+
+resource supportSessions 'Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01' = {
+  parent: tableService
+  name: 'SupportSessions'
+  properties: {}
+}
+
+resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'teams-support-broker'
+  location: location
+}
+
+resource tableAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, identity.id, 'table-data')
+  scope: storage
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')
+  }
+}
+
+var publicUrl = 'https://${webApp.properties.defaultHostName}'
+
+output BROKER_CLIENT_ID string = identity.properties.clientId
+output BROKER_IDENTITY_RESOURCE_ID string = identity.id
+output BROKER_URL string = publicUrl
+output PUBLIC_URL string = publicUrl
+output STORAGE_ACCOUNT_URL string = 'https://${storage.name}.table.${environment().suffixes.storage}'
+output SERVICE_BROKER_RESOURCE_NAME string = webApp.name
