@@ -9,6 +9,18 @@ public sealed class BrokerTests
     private readonly string _tenantId = Guid.NewGuid().ToString();
     private readonly string _userId = Guid.NewGuid().ToString();
 
+    [Theory]
+    [InlineData("api://support.example/api-client", "hosted-bot", true)]
+    [InlineData("api://support.example/botid-hosted-bot", "hosted-bot", true)]
+    [InlineData("api://support.example/botid-another-bot", "hosted-bot", false)]
+    [InlineData("api://support.example/botid-hosted-bot", null, false)]
+    [InlineData("api://support.example/another-api", "hosted-bot", false)]
+    [InlineData("https://support.example/botid-hosted-bot", "hosted-bot", false)]
+    public void ResourceUriRemainsBoundToTheConfiguredApiOrBot(
+        string resourceUri, string? botId, bool expected) =>
+        Assert.Equal(expected, AuthConfiguration.SupportsResourceUri(
+            resourceUri, "api-client", botId));
+
     [Fact]
     public async Task PairingIsOwnerBoundSingleUseAndNotStoredInPlainText()
     {
@@ -46,6 +58,26 @@ public sealed class BrokerTests
         Assert.Equal(Property(first, "commandId"), Property(second, "commandId"));
         Assert.True(JsonSerializer.SerializeToElement(
             second, JsonDefaults.Options).GetProperty("duplicate").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TextCommandsCannotRequestBackChannelCaptures()
+    {
+        var broker = new Broker(new MemorySessionStore(), _tenantId);
+        var owner = new Owner(_tenantId, _userId);
+        var binding = await BindAsync(broker);
+        await broker.PairAsync(owner, Property(binding, "pairingCode"));
+        await broker.SharingAsync(owner, true);
+        await broker.ClaimAsync(Property(binding, "sessionId"), Property(binding, "commandId"));
+
+        var error = await Assert.ThrowsAsync<ApiException>(() =>
+            broker.CaptureAsync(Property(binding, "sessionId"), Property(binding, "commandId")));
+
+        Assert.Equal(409, error.StatusCode);
+        Assert.Contains("explicitly requested analysis", error.Message);
+        var session = JsonSerializer.SerializeToElement(
+            await broker.SessionAsync(owner), JsonDefaults.Options);
+        Assert.False(session.TryGetProperty("pendingCapture", out _));
     }
 
     [Fact]

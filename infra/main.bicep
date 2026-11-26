@@ -3,7 +3,7 @@ targetScope = 'resourceGroup'
 param location string = resourceGroup().location
 param webAppName string
 param foundryAccountName string
-param agentPrincipalId string
+param agentPrincipalId string = ''
 
 var suffix = uniqueString(resourceGroup().id, 'teams-support')
 
@@ -29,7 +29,7 @@ resource foundry 'Microsoft.CognitiveServices/accounts@2023-05-01' existing = {
 
 var openAiUserRoleId = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 
-resource agentModelAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource agentModelAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(agentPrincipalId)) {
   name: guid(foundry.id, agentPrincipalId, openAiUserRoleId)
   scope: foundry
   properties: {

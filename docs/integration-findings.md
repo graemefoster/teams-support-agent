@@ -5,6 +5,19 @@ Record observations separately from explanations or unverified expectations.
 Do not include credentials, pairing codes, screenshots, raw Activities, or private
 conversation/user identifiers.
 
+## November 26, 2026: back-channel-only screenshots
+
+- Screenshot posting into Teams, the Graph posted-frame cache, and inbound
+  Teams image ingestion have been removed from the source. Earlier observations
+  below describe historical behavior, not the current contract.
+- Screenshots now use only the existing `/analyze` capture request/response
+  back-channel. The companion uploads a requested frame; the agent returns a
+  text reply in the original Teams turn.
+- This removal does not make the broker scale-out safe: capture waiters remain
+  process-local, and startup recovery resets shared sessions. A single broker
+  instance is required until distributed capture coordination is implemented.
+- These are source changes; no deployment or live Teams acceptance is implied.
+
 ## October 2, 2026: screenshot posting from a personal static tab
 
 - The deployed Live session tab did not receive `context.chat.id`. The previous

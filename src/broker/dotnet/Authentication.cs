@@ -14,7 +14,16 @@ public sealed record AuthConfiguration(
     string ClientId,
     string ResourceUri,
     string AgentPrincipalId,
-    string? AgentClientId);
+    string? AgentClientId)
+{
+    public static bool SupportsResourceUri(
+        string value, string clientId, string? agentClientId) =>
+        value.StartsWith("api://", StringComparison.Ordinal) &&
+        value.Length <= 512 &&
+        (value.EndsWith($"/{clientId}", StringComparison.Ordinal) ||
+         !string.IsNullOrEmpty(agentClientId) &&
+         value.EndsWith($"/botid-{agentClientId}", StringComparison.Ordinal));
+}
 
 public sealed class Authenticator
 {

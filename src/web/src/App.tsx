@@ -28,7 +28,6 @@ export function App() {
   const [sharing, setSharing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
-  const [requestingScreenshot, setRequestingScreenshot] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endComplete, setEndComplete] = useState(false);
   const [pair] = useState(initialPair);
@@ -46,7 +45,6 @@ export function App() {
   const paired = useRef(false);
   const transcript = useRef<HTMLDivElement>(null);
   const followTranscript = useRef(true);
-  const processingGraphRequest = useRef<string | null>(null);
 
   function stopLocal() {
     epoch.current++;
@@ -234,32 +232,6 @@ export function App() {
   }, [session, signedIn]);
 
   useEffect(() => {
-    const request = session?.graphPostRequest;
-    if (!isEmbedded || !teams || !request || request.status !== "pending"
-      || processingGraphRequest.current === request.id || !api.current || !signedIn) return;
-    const client = api.current;
-    processingGraphRequest.current = request.id;
-    setRequestingScreenshot(true);
-    setError("");
-    void (async () => {
-      try {
-        const next = await client.post<SupportSession>("/graph/post", {
-          requestId: request.id,
-        });
-        if (mounted.current) {
-          setSession(next);
-          setConnection("Screenshot posted to Teams as you");
-        }
-      } catch (cause) {
-        report(cause);
-      } finally {
-        if (processingGraphRequest.current === request.id) processingGraphRequest.current = null;
-        if (mounted.current) setRequestingScreenshot(false);
-      }
-    })();
-  }, [session?.graphPostRequest, signedIn, teams]);
-
-  useEffect(() => {
     if (followTranscript.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [session?.events.length]);
 
@@ -287,23 +259,6 @@ export function App() {
       await openCompanion(handoff.pairingCode);
     } catch (cause) {
       report(cause);
-    }
-  }
-
-  async function requestScreenshot() {
-    if (!api.current || !signedIn || !session?.sharing || session.graphPostRequest || requestingScreenshot) return;
-    setRequestingScreenshot(true);
-    setError("");
-    try {
-      const next = await api.current.post<SupportSession>("/graph/request");
-      setSession(next);
-      setConnection(isEmbedded
-        ? "Screenshot requested · waiting for the sharing window"
-        : "Screenshot requested · waiting for the Teams tab to authorize posting");
-    } catch (cause) {
-      report(cause);
-    } finally {
-      if (mounted.current) setRequestingScreenshot(false);
     }
   }
 
@@ -401,7 +356,6 @@ export function App() {
       </section>
       {error && <div className="error-banner" role="alert"><span>{error}</span>
         <button aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
-      {session?.graphPostError && <div className="error-banner" role="alert">{session.graphPostError}</div>}
 
       {!signedIn && !companion && <section className="sign-in-panel panel">
         <div><p className="eyebrow">PRIVATE BY DESIGN</p><h2>Sign in to your support session</h2>
@@ -428,9 +382,6 @@ export function App() {
         <div className="notice-actions">
           <button className="primary" disabled={!signedIn || !session} onClick={() => { void launchCompanion(); }}>
             Open sharing app ↗</button>
-          <button className="secondary" disabled={!signedIn || !session?.sharing || !!session.graphPostRequest || requestingScreenshot}
-            onClick={() => { void requestScreenshot(); }}>
-            {requestingScreenshot ? "Posting…" : "Send screenshot to Teams"}</button>
         </div>
       </section>}
 
@@ -447,11 +398,7 @@ export function App() {
           </div>
           <button className="primary wide" disabled={!signedIn || !session || sharing || starting || isEmbedded || !!session?.sharing || ended.current}
             onClick={() => { void startSharing(); }}>{starting ? "Starting…" : sharing ? "Screen sharing is on" : "Start sharing"}</button>
-          <button className="secondary wide analyze-button"
-            disabled={!signedIn || !session?.sharing || !!session.graphPostRequest || requestingScreenshot || ended.current}
-            onClick={() => { void requestScreenshot(); }}>
-            {session?.graphPostRequest ? "Waiting for Teams tab…" : "Send screenshot to Teams"}</button>
-          <p className="privacy-note">A screenshot is posted into this Teams conversation only when you select this button. Teams retains that message under your organization’s policies.</p>
+          <p className="privacy-note">Screenshots go only to the support agent over the secure back-channel when you request analysis in Teams. They are not posted into your Teams chat.</p>
           <div className="capture-tip"><strong>Keep this sharing window open</strong><p>You can return to Teams after sharing starts. The app sends one fresh screenshot only when you request analysis.</p></div>
         </section>}
 
@@ -466,8 +413,8 @@ export function App() {
             {!session?.events.length && <div className="empty-state"><span aria-hidden="true">✦</span>
               <h3>{session ? "Keep chatting in Teams" : "Your conversation will appear here"}</h3>
               <p>{session ? isEmbedded
-                ? "Open the sharing app when screen context is needed, then post a screenshot from this tab."
-                : "Describe the problem in Teams, or share your screen here and post a screenshot into the conversation."
+                ? "Open the sharing app when screen context is needed, then send /analyze in Teams."
+                : "Describe the problem in Teams, or share your screen here and send /analyze in Teams."
                 : "Start a chat with the support bot in Teams, then open its secure sharing link."}</p></div>}
             {session?.events.map((event) => <article className={`message ${event.role}`} key={event.id}>
               <div className="message-meta"><strong>{event.role === "assistant" ? "Support agent" : event.role === "system" ? "Session update" : "You"}</strong>
@@ -475,7 +422,7 @@ export function App() {
                 <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>
               <p>{event.text}</p></article>)}
           </div>
-          <p className="conversation-note">Read-only transcript. Messages and screenshots are posted in your Teams chat.</p>
+          <p className="conversation-note">Read-only transcript. Chat with the agent in Teams; screenshots use only the secure back-channel.</p>
         </section>
       </div>
       <footer><p>No application-owned screenshot archive. End Session deletes this app’s transcript; Teams and model-provider histories are separate.</p>

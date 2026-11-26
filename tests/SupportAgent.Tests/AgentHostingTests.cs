@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using Microsoft.Agents.Builder;
+using Microsoft.Agents.Core.Models;
 using Microsoft.Agents.Hosting.AspNetCore;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -21,6 +22,8 @@ public sealed class AgentHostingTests : IDisposable
         var environment = new Dictionary<string, string?>
         {
             ["SUPPORT_LOCAL"] = "0",
+            ["LOCAL_SERVICE_TOKEN"] = null,
+            ["Connections__ServiceConnection__Settings__FederatedTokenFile"] = null,
             ["FOUNDRY_AGENT_SESSION_ID"] = null,
             ["TENANT_ID"] = "11111111-1111-1111-1111-111111111111",
             ["API_CLIENT_ID"] = "22222222-2222-2222-2222-222222222222",
@@ -45,6 +48,26 @@ public sealed class AgentHostingTests : IDisposable
     }
 
     [Theory]
+    [InlineData("/api/messages")]
+    [InlineData("/activity/messages")]
+    public async Task LocalWorkloadIdentityRoutesRequireAuthentication(string path)
+    {
+        Environment.SetEnvironmentVariable("SUPPORT_LOCAL", "1");
+        Environment.SetEnvironmentVariable("LOCAL_SERVICE_TOKEN", new string('x', 64));
+        Environment.SetEnvironmentVariable("BROKER_URL", "http://127.0.0.1:3000");
+        Environment.SetEnvironmentVariable(
+            "Connections__ServiceConnection__Settings__AuthType", "WorkloadIdentity");
+        Environment.SetEnvironmentVariable(
+            "Connections__ServiceConnection__Settings__FederatedTokenFile", "/tmp/test-assertion");
+        using var factory = _factory.WithWebHostBuilder(_ => { });
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsync(path,
+            System.Net.Http.Json.JsonContent.Create(new { type = "message", text = "/me" }));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Theory]
     [InlineData("/activity/messages")]
     [InlineData("/api/messages")]
     public async Task ActivityRoutesExistAndRequireAuthentication(string path)
@@ -52,6 +75,36 @@ public sealed class AgentHostingTests : IDisposable
         using var content = new StringContent(
             """{"type":"message","text":"/share"}""",
             System.Text.Encoding.UTF8, "application/json");
+        using var response = await _client.PostAsync(path, content);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains(response.Headers.WwwAuthenticate,
+            challenge => challenge.Scheme == "Bearer");
+    }
+
+    [Theory]
+    [InlineData("/activity/messages", "signin/tokenExchange")]
+    [InlineData("/activity/messages", "signin/verifyState")]
+    [InlineData("/api/messages", "signin/tokenExchange")]
+    [InlineData("/api/messages", "signin/verifyState")]
+    public async Task AnonymousSigninCallbacksRequireAuthentication(string path, string name)
+    {
+        using var content = System.Net.Http.Json.JsonContent.Create(new
+        {
+            type = "invoke",
+            name,
+            channelId = "msteams",
+            serviceUrl = "https://smba.trafficmanager.net/amer/",
+            from = new { id = "teams-user", aadObjectId = "user" },
+            conversation = new
+            {
+                id = "conversation",
+                conversationType = "personal",
+                tenantId = "11111111-1111-1111-1111-111111111111",
+            },
+            value = new { id = "exchange", connectionName = "TeamsSso", token = "untrusted" },
+        });
+
         using var response = await _client.PostAsync(path, content);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
@@ -68,6 +121,46 @@ public sealed class AgentHostingTests : IDisposable
         using var response = await _client.GetAsync(path);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("image/png", "data:image/png;base64,c3ludGhldGlj")]
+    [InlineData("image/jpeg", "https://smba.trafficmanager.net/v3/attachments/image/views/original")]
+    [InlineData("application/vnd.microsoft.teams.file.download.info", null)]
+    public async Task TeamsImageAttachmentsDirectUsersToTheBackChannel(
+        string contentType, string? contentUrl)
+    {
+        var agent = _factory.Services.GetRequiredService<IAgent>();
+        var adapter = (IChannelAdapter)_factory.Services.GetRequiredService<IAgentHttpAdapter>();
+        using var context = new TurnContext(adapter, new Activity
+        {
+            Type = ActivityTypes.Message,
+            Id = "attachment-test",
+            ChannelId = Channels.Msteams,
+            ServiceUrl = "https://smba.trafficmanager.net/amer/",
+            From = new ChannelAccount { Id = "teams-user", AadObjectId = "user" },
+            Recipient = new ChannelAccount { Id = "support-agent" },
+            Conversation = new ConversationAccount
+            {
+                Id = "conversation",
+                ConversationType = "personal",
+                TenantId = "11111111-1111-1111-1111-111111111111",
+            },
+            Attachments = [new Attachment { ContentType = contentType, ContentUrl = contentUrl }],
+        });
+        var replies = new List<IActivity>();
+        context.OnSendActivities((_, activities, _) =>
+        {
+            replies.AddRange(activities);
+            return Task.FromResult(activities.Select(_ => new ResourceResponse("reply")).ToArray());
+        });
+
+        await agent.OnTurnAsync(context, CancellationToken.None);
+
+        var reply = Assert.Single(replies, activity => activity.Type == ActivityTypes.Message);
+        Assert.Contains("Screenshots are supported only through the secure sharing companion.", reply.Text);
+        Assert.Contains("/analyze", reply.Text);
+        Assert.Empty(reply.Attachments ?? []);
     }
 
     [Fact]

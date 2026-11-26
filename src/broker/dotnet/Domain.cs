@@ -24,14 +24,6 @@ public sealed class Command
 
 public sealed record PendingCapture(string Id, int Generation, string? CommandId = null);
 
-public sealed class GraphPostRequest
-{
-    public required string Id { get; init; }
-    public string Status { get; set; } = "pending";
-    public required long ExpiresAt { get; init; }
-    public required int Generation { get; init; }
-}
-
 public sealed class SupportSession
 {
     public required string Id { get; init; }
@@ -47,8 +39,6 @@ public sealed class SupportSession
     public string? PairingHash { get; set; }
     public long? PairingExpires { get; set; }
     public PendingCapture? PendingCapture { get; set; }
-    public GraphPostRequest? GraphPostRequest { get; set; }
-    public string? GraphPostError { get; set; }
 }
 
 public sealed record StoredSession(SupportSession Session, string ETag);

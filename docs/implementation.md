@@ -105,39 +105,23 @@ explicit supported screen-analysis commands. Ambiguous ordinary messages do not
 silently authorize screenshots. Browser frame capture waits for a fresh decoded
 frame and fails rather than reusing stale pixels.
 
-The Teams tab and sharing window additionally expose an explicit `Send
-screenshot to Teams` action. Either surface can create the request, but the
-cookie-authenticated sharing window cannot complete it. The open Teams tab reads
-the current `context.chat.id`, supplies a fresh Teams SSO assertion to the
-broker, and authorizes the capture. The broker exchanges that assertion through
-OAuth on-behalf-of for delegated Microsoft Graph `ChatMessage.Send`, requests
-one fresh frame from the sharing window, and posts it with Graph
-`hostedContents`. Graph tokens and the Teams assertion remain server-side. The
-The agent has no polling worker and is not part of this post path; Teams wakes
-it by delivering the resulting message as a normal Activity.
-
-In the observed personal-agent chat, Teams renders the Graph `hostedContents`
-image but does not include it in the bot Activity as a conventional image
-attachment. To bridge that representation boundary without reintroducing a
-worker, the broker keeps the captured bytes in memory for at most two minutes,
-keyed by the Graph response message ID. The inbound Teams Activity carries the
-same ID; the newly awakened agent claims the matching frame once through its
-private authenticated broker channel. The claim deletes the bytes immediately,
-and End Session also clears any unclaimed frames.
-
-Inbound Teams PNG/JPEG attachments are also supported. Data URLs are decoded
-with strict base64 validation; Connector attachment URLs must use HTTPS, match
-the authenticated Teams service host, and match the bounded attachment route.
-All bytes then pass through SkiaSharp format, dimensions, and size validation.
+Screenshots use only the authenticated companion-to-agent back-channel.
+Screenshot posting through Microsoft Graph and ingestion of Teams image
+attachments have been removed. The agent directs image-attachment senders to
+the sharing companion and `/analyze`; only text replies are sent to Teams.
+The broker does not require a Graph OAuth client secret or image-posting scopes.
 
 App limits: one pending analysis per user, JPEG/PNG only, 4 MiB encoded size,
 1920-pixel longest edge, capture request expiry at 30 seconds, and analysis
 deadline at 120 seconds. The agent's broker HTTP client timeout is 40 seconds.
 No automatic image retry or durable image storage.
 
-The agent replies using the incoming Teams turn context. The companion can
-request a screenshot post but cannot authorize Graph or impersonate a Teams
-user; the open SSO-authenticated Teams tab must finalize every post.
+The agent replies using the incoming Teams turn context. The companion cannot
+post messages or images to Teams.
+
+Capture waiters remain process-local. The broker must run as a single instance
+until capture coordination is shared and startup recovery no longer resets
+sessions active on other instances.
 
 The broker serializes commands and deduplicates Teams activity IDs. Stop and
 End fence stale callbacks and pending delivery. A lost outbound channel
@@ -151,9 +135,7 @@ already processed by the model or delete copies retained independently by Teams.
 
 Screenshot bytes are not included in persistent history or logs. Model requests
 set `store=False`; this is not a promise about all provider-side retention.
-Screenshots posted by the explicit `Send screenshot to Teams` action are an
-intentional exception: the image is included in the Teams conversation and is
-therefore subject to Teams/Microsoft 365 retention.
+The application does not post screenshots into Teams conversations.
 Agent automatic instrumentation is disabled to avoid unexpected payload capture;
 application logs contain operation metadata and safe failure categories.
 

@@ -15,9 +15,7 @@ def main():
     parser.add_argument("--web-url", required=True)
     parser.add_argument("--tenant-id", required=True)
     parser.add_argument("--api-client-id", required=True)
-    parser.add_argument("--teams-app-id", required=True)
     parser.add_argument("--bot-env", required=True)
-    parser.add_argument("--api-env", required=True)
     parser.add_argument("--bot-principal-id", required=True)
     parser.add_argument("--model-endpoint", required=True)
     parser.add_argument("--model-deployment", default="gpt-5.4")
@@ -32,7 +30,6 @@ def main():
     tenant = str(UUID(args.tenant_id))
     api_client_id = str(UUID(args.api_client_id))
     bot_settings = dotenv_values(args.bot_env)
-    api_settings = dotenv_values(args.api_env)
     bot_client_id = str(UUID(bot_settings.get("CLIENT_ID", "")))
     bot_client_secret = bot_settings.get("CLIENT_SECRET", "")
     bot_tenant = str(UUID(bot_settings.get("TENANT_ID", "")))
@@ -41,17 +38,12 @@ def main():
         parser.error("The bot credential tenant does not match --tenant-id")
     if not bot_client_secret:
         parser.error("--bot-env must contain CLIENT_SECRET")
-    api_client_secret = api_settings.get("CLIENT_SECRET", "")
-    if not api_client_secret:
-        parser.error("--api-env must contain CLIENT_SECRET")
     target = root / ".env.local"
     previous = dotenv_values(target) if target.exists() else {}
     settings = {
         "SUPPORT_LOCAL": "1",
         "TENANT_ID": tenant,
         "API_CLIENT_ID": api_client_id,
-        "TEAMS_APP_ID": str(UUID(args.teams_app_id)),
-        "API_CLIENT_SECRET": api_client_secret,
         "API_RESOURCE_URI": f"api://{url.hostname}/{api_client_id}",
         "AGENT_PRINCIPAL_ID": bot_principal_id,
         "AGENT_CLIENT_ID": bot_client_id,

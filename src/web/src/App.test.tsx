@@ -1,5 +1,4 @@
-import { createElement, isValidElement } from "react";
-import type { ReactNode } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -151,20 +150,6 @@ async function settle() {
   }
   return render();
 }
-function screenshotButton(tree: ReactNode): { disabled: boolean; onClick: () => void; children: ReactNode } {
-  if (Array.isArray(tree)) {
-    for (const child of tree) {
-      try { return screenshotButton(child); } catch { /* Search siblings. */ }
-    }
-  } else if (isValidElement<{ children?: ReactNode; disabled: boolean; onClick: () => void }>(tree)) {
-    if (tree.type === "button" && /Send screenshot to Teams|Posting…|Waiting for Teams tab…/.test(String(tree.props.children))) {
-      return { ...tree.props, children: tree.props.children };
-    }
-    return screenshotButton(tree.props.children);
-  }
-  throw new Error("Screenshot button not found");
-}
-
 it("keeps capture controls and a read-only transcript, with no browser command UI", () => {
   vi.stubGlobal("window", { location: { href: "https://support.example/" } });
   const html = renderToStaticMarkup(createElement(App));
@@ -173,7 +158,8 @@ it("keeps capture controls and a read-only transcript, with no browser command U
   expect(html).toContain("End session");
   expect(html).toContain('aria-label="Support conversation"');
   expect(html).toContain("Read-only transcript.");
-  expect(html).toContain("Send screenshot to Teams");
+  expect(html).not.toContain("Send screenshot to Teams");
+  expect(html).toContain("They are not posted into your Teams chat.");
   expect(html).not.toContain("<textarea");
   expect(html).not.toContain("<form");
   expect(html).not.toMatch(/<button\b[^>]*>[^<]*Send message/);
@@ -185,84 +171,22 @@ it("renders the Teams tab as a launcher and transcript without capture controls"
   vi.stubGlobal("window", { location: { href: "https://support.example/" } });
   const html = renderToStaticMarkup(createElement(App));
   expect(html).toContain("Open sharing app");
-  expect(html).toContain("Send screenshot to Teams");
+  expect(html).not.toContain("Send screenshot to Teams");
   expect(html).toContain("This tab stays connected to your Teams identity.");
   expect(html).toContain('aria-label="Support conversation"');
   expect(html).not.toContain("Start sharing");
   expect(html).not.toContain('aria-label="Local preview of your shared screen"');
 });
 
-it("authorizes a pending screenshot with requestId only and no Teams chat context", async () => {
-  const session = sharingSession();
-  const pending: SupportSession = {
-    ...session, graphPostRequest: { id: "request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
-  };
-  mount(pending);
-  let finish!: (value: SupportSession) => void;
-  client.post.mockImplementation(() => new Promise<SupportSession>(resolve => { finish = resolve; }));
-  let tree = await settle();
-  expect(client.post).toHaveBeenCalledExactlyOnceWith("/graph/post", { requestId: "request" });
-  expect(screenshotButton(tree).disabled).toBe(true);
-  expect(screenshotButton(tree).children).toBe("Posting…");
-  await settle();
-  expect(client.post).toHaveBeenCalledTimes(1);
-  finish(session);
-  tree = await settle();
-  expect(screenshotButton(tree).disabled).toBe(false);
-  expect(screenshotButton(tree).children).toBe("Send screenshot to Teams");
-  expect(renderToStaticMarkup(tree)).toContain("Screenshot posted to Teams as you");
-});
-
-it.each([true, false])("shows shared Graph failure and re-enables retry after pending expiry (embedded=%s)", async embedded => {
-  const session = sharingSession();
-  teams.initialized = false;
-  mount(session, embedded);
-  let tree = await settle();
-  const pending: SupportSession = {
-    ...session, graphPostRequest: { id: "request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
-  };
-  client.post.mockResolvedValue(pending);
-  screenshotButton(tree).onClick();
-  tree = await settle();
-  expect(client.post).toHaveBeenCalledExactlyOnceWith("/graph/request");
-  expect(screenshotButton(tree).disabled).toBe(true);
-  const expired = {
-    ...session,
-    graphPostError: "Screenshot request expired. Open the Teams Live session tab, sign in, and request the screenshot again.",
-  };
-  client.request.mockResolvedValue(expired);
-  await vi.advanceTimersByTimeAsync(60_000);
-  tree = await settle();
-  expect(renderToStaticMarkup(tree)).toContain(expired.graphPostError);
-  expect(screenshotButton(tree).disabled).toBe(false);
-  expect(screenshotButton(tree).children).toBe("Send screenshot to Teams");
-});
-
-it("the companion displays a pending request but never attempts Graph authorization", async () => {
-  mount({
+it.each([true, false])("ignores legacy screenshot-post requests (embedded=%s)", async embedded => {
+  const legacySession = {
     ...sharingSession(),
-    graphPostRequest: { id: "request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
-  }, false);
+    graphPostRequest: { id: "legacy-request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
+  };
+  mount(legacySession, embedded);
   const tree = await settle();
-  expect(client.post).not.toHaveBeenCalled();
-  expect(screenshotButton(tree).disabled).toBe(true);
-  expect(screenshotButton(tree).children).toBe("Waiting for Teams tab…");
-});
 
-it("a failed Graph POST clears Posting state and exposes the polled shared failure", async () => {
-  const session = sharingSession();
-  mount({
-    ...session,
-    graphPostRequest: { id: "request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
-  });
-  client.post.mockRejectedValue(new Error("Posting failed"));
-  let tree = await settle();
-  expect(client.post).toHaveBeenCalledExactlyOnceWith("/graph/post", { requestId: "request" });
-  expect(renderToStaticMarkup(tree)).toContain("Posting failed");
-  expect(screenshotButton(tree).children).toBe("Send screenshot to Teams");
-  client.request.mockResolvedValue({ ...session, graphPostError: "Microsoft Graph authorization failed." });
-  await vi.advanceTimersByTimeAsync(1000);
-  tree = await settle();
-  expect(renderToStaticMarkup(tree)).toContain("Microsoft Graph authorization failed.");
-  expect(screenshotButton(tree).disabled).toBe(false);
+  expect(client.post).not.toHaveBeenCalled();
+  expect(renderToStaticMarkup(tree)).not.toContain("Send screenshot to Teams");
+  expect(renderToStaticMarkup(tree)).toContain("screenshots use only the secure back-channel");
 });

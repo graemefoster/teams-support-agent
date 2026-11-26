@@ -16,17 +16,17 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.DefaultIgnoreCondition =
         System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
 });
-builder.Services.AddHttpClient<IGraphClient, GraphClient>();
 
 var clientId = Identifier("API_CLIENT_ID");
 var tenantId = Identifier("TENANT_ID");
-var resourceUri = ApiResource("API_RESOURCE_URI", clientId);
+var agentClientId = OptionalIdentifier("AGENT_CLIENT_ID");
+var resourceUri = ApiResource("API_RESOURCE_URI", clientId, agentClientId);
 var authConfiguration = new AuthConfiguration(
     tenantId,
     clientId,
     resourceUri,
     Identifier("AGENT_PRINCIPAL_ID"),
-    OptionalIdentifier("AGENT_CLIENT_ID"));
+    agentClientId);
 var mode = Environment.GetEnvironmentVariable("SUPPORT_LOCAL") ?? "0";
 if (mode is not ("0" or "1"))
 {
@@ -56,12 +56,6 @@ else
 
 var broker = new Broker(new AzureTableSessionStore(table, tenantId), tenantId);
 await broker.RecoverAsync();
-var graphConfiguration = new GraphConfiguration(
-    tenantId,
-    clientId,
-    Required("API_CLIENT_SECRET"),
-    Identifier("TEAMS_APP_ID"));
-builder.Services.AddSingleton(graphConfiguration);
 builder.Services.AddSingleton(authenticator);
 builder.Services.AddSingleton(broker);
 
@@ -218,65 +212,6 @@ app.MapPost("/api/sharing", async (
     Results.Json(await service.SharingAsync(
         OwnerOf(context), input.Sharing, cancellationToken)));
 
-app.MapPost("/api/graph/request", async (
-    HttpContext context, Broker service, CancellationToken cancellationToken) =>
-    Results.Json(
-        await service.RequestGraphPostAsync(OwnerOf(context), cancellationToken),
-        statusCode: StatusCodes.Status202Accepted));
-
-app.MapPost("/api/graph/cancel", async (
-    HttpContext context,
-    GraphRequest input,
-    Broker service,
-    CancellationToken cancellationToken) =>
-    Results.Json(await service.CancelGraphPostAsync(
-        OwnerOf(context), Uuid(input.RequestId), cancellationToken: cancellationToken)));
-
-app.MapPost("/api/graph/post", async (
-    HttpContext context,
-    GraphRequest input,
-    Broker service,
-    IGraphClient graph,
-    ILogger<Program> logger,
-    CancellationToken cancellationToken) =>
-{
-    var requestId = Uuid(input.RequestId);
-    var assertion = Bearer(context);
-    var postingOwner = await service.ClaimGraphPostAsync(
-        OwnerOf(context), requestId, cancellationToken);
-    try
-    {
-        var chatId = await graph.ResolveChatAsync(
-            assertion, postingOwner.UserId, cancellationToken);
-        await service.CheckGraphPostAsync(postingOwner, requestId, cancellationToken);
-        var screenshot = await service.SnapshotAsync(postingOwner, cancellationToken);
-        await service.CheckGraphPostAsync(postingOwner, requestId, cancellationToken);
-        var messageId = await graph.PostScreenshotAsync(
-            assertion, chatId, screenshot, cancellationToken);
-        await service.RememberPostedFrameAsync(
-            postingOwner, messageId, screenshot, cancellationToken);
-        logger.LogInformation("screenshot_posted");
-        return Results.Json(
-            await service.FinishGraphPostAsync(
-                postingOwner, requestId, cancellationToken),
-            statusCode: StatusCodes.Status201Created);
-    }
-    catch (Exception error)
-    {
-        logger.LogWarning("screenshot_post_failed code={Code} status={Status}",
-            error is ApiException apiError ? apiError.Code : "unexpected_error",
-            error is ApiException apiFailure ? apiFailure.StatusCode : 500);
-        await service.CancelGraphPostAsync(
-            postingOwner,
-            requestId,
-            error is ApiException safeError
-                ? safeError.Message
-                : "Screenshot posting failed. Check Teams before retrying.",
-            CancellationToken.None);
-        throw;
-    }
-});
-
 app.MapPost("/api/frames/{captureId}", async (
     HttpContext context,
     string captureId,
@@ -346,16 +281,6 @@ app.MapPost("/internal/bind", async (
         input.Analyze,
         input.ExpectedSessionId is null ? null : Uuid(input.ExpectedSessionId),
         cancellationToken));
-});
-
-app.MapPost("/internal/messages/{messageId}/frame", async (
-    string messageId,
-    Broker service,
-    CancellationToken cancellationToken) =>
-{
-    var frame = await service.ClaimPostedFrameAsync(
-        Text(messageId, "messageId", 256), cancellationToken);
-    return Results.Bytes(frame.Bytes, frame.Type);
 });
 
 app.MapGet("/internal/sessions/{id}", async (
@@ -487,12 +412,10 @@ static string? OptionalIdentifier(string name) =>
         ? null
         : Identifier(name);
 
-static string ApiResource(string name, string clientId)
+static string ApiResource(string name, string clientId, string? agentClientId)
 {
     var value = Required(name);
-    return value.StartsWith("api://", StringComparison.Ordinal) &&
-           value.EndsWith($"/{clientId}", StringComparison.Ordinal) &&
-           value.Length <= 512
+    return AuthConfiguration.SupportsResourceUri(value, clientId, agentClientId)
         ? value
         : throw new InvalidOperationException(
             $"Invalid API resource configuration: {name}");
@@ -516,16 +439,6 @@ static string Uuid(string? value) =>
     Guid.TryParse(value, out _)
         ? value!
         : throw ApiException.Invalid("A valid UUID is required.");
-
-static string Bearer(HttpContext context)
-{
-    var value = context.Request.Headers.Authorization.ToString();
-    return value.StartsWith("Bearer ", StringComparison.Ordinal) &&
-           value.Length > 7
-        ? value[7..]
-        : throw new ApiException(401, "authentication_required",
-            "Teams sign-in is required.");
-}
 
 static async Task WriteErrorAsync(HttpContext context, Exception error)
 {
@@ -572,7 +485,6 @@ static async Task WriteErrorAsync(HttpContext context, Exception error)
 
 public sealed record PairingRequest(string? PairingCode);
 public sealed record SharingRequest(bool Sharing);
-public sealed record GraphRequest(string? RequestId);
 public sealed record CompleteRequest(string? Text);
 public sealed record FailureRequest(string? Message);
 public sealed record DeliveryRequest(string? Status);

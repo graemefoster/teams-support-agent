@@ -57,7 +57,6 @@ p { line-height: 1.6; }
 .secondary { background: #fff; border-color: #9dbbb0; color: #235747; }
 .notice-actions { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
 .wide { margin: 0 24px; width: calc(100% - 48px); }
-.analyze-button { margin-top: 10px; }
 .privacy-note { font-size: .79rem; color: #52696c; margin: 17px 24px 22px; }
 .capture-tip { margin: 0 24px; padding: 15px; background: #f6f8f6; border-radius: 9px; font-size: .76rem; }
 .capture-tip strong { color: #425b50; }

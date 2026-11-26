@@ -1,24 +1,18 @@
-# Connect Teams Support to Microsoft Teams
+# Connect teams-support-agent to Microsoft Teams
 
-Register and deploy the agent and companion using your own identities and
-endpoints. No deployment-specific app package is checked into this repository.
+`azd deploy` already did the Azure side for you:
 
-From the repository root, generate the companion-enabled package:
+- Azure Bot: `teams-support-agent-bot-4a1d3552` (Microsoft Teams channel enabled)
+- Bot ID (msaAppId): `eb7d5bb3-afbb-4a76-b456-12368426337d`
+- Teams app package: `appPackage.zip` (generated next to this guide, ready to sideload)
 
-```sh
-python3 scripts/package-teams.py --teams-app-id <teams-manifest-app-id> \
-  --bot-client-id <bot-app-id> --api-client-id <api-app-id> \
-  --web-url https://<web-host> --message-url https://<message-host>
-```
-
-Sideload the generated `manifest/manifest.zip` using one of the methods below.
-Per-user custom app upload must be permitted by tenant policy; admin involvement
-may be required if it is disabled.
+One step remains: sideload the package to try your agent. Pick ONE of the two ways
+below — both are per-user installs and need NO Teams admin.
 
 ## Sideload — Teams UI (no extra tooling)
 
 1. In Teams, go to **Apps** -> **Manage your apps** -> **Upload an app**.
-2. Select **Upload a custom app**, choose `manifest/manifest.zip`, then **Add**.
+2. Select **Upload a custom app**, choose `appPackage.zip`, then **Add**.
 3. Select **Open**, then send a message to talk to your agent.
 
 Upload a custom app guide: https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload
@@ -26,13 +20,12 @@ Upload a custom app guide: https://learn.microsoft.com/microsoftteams/platform/c
 ## Or sideload — command line (atk)
 
 The Microsoft 365 Agents Toolkit CLI (atk) installs the same package from a terminal.
-`--scope Personal` is a per-user install, subject to tenant policy. Run from the
-repository root:
+`--scope Personal` is a per-user install and needs NO Teams admin:
 
 ```sh
 npm install -g @microsoft/m365agentstoolkit-cli   # one-time; requires Node.js
 atk auth login                                     # sign in with your M365 account
-atk install --file-path manifest/manifest.zip --scope Personal
+atk install --file-path appPackage.zip --scope Personal
 ```
 
 atk prints a TitleId and a Teams deep link you can open to launch the agent.

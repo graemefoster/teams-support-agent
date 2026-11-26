@@ -5,20 +5,18 @@ using System.Text.RegularExpressions;
 using Microsoft.Agents.Builder;
 using Microsoft.Agents.Builder.App;
 using Microsoft.Agents.Builder.State;
-using Microsoft.Agents.Connector;
 using Microsoft.Agents.Core.Models;
 
 namespace TeamsSupport.Agent;
 
 public sealed partial class ScreenSupportAgent : AgentApplication
 {
-    private const string GraphScreenshotText =
-        "Shared from the support companion.";
     private const string AnalysisFailureMessage =
         "I couldn't complete that request because the support service encountered an error. Please try again.";
     private readonly AgentSettings _settings;
     private readonly BrokerClient _broker;
     private readonly SupportModel _model;
+    private readonly DelegatedGraphClient _graph;
     private readonly ILogger<ScreenSupportAgent> _logger;
 
     public ScreenSupportAgent(
@@ -26,13 +24,28 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         AgentSettings settings,
         BrokerClient broker,
         SupportModel model,
+        DelegatedGraphClient graph,
         ILogger<ScreenSupportAgent> logger) : base(options)
     {
         _settings = settings;
         _broker = broker;
         _model = model;
+        _graph = graph;
         _logger = logger;
+        OnMessage("/me", OnMeAsync, autoSignInHandlers: ["graph"]);
+        OnMessage("me", OnMeAsync, autoSignInHandlers: ["graph"]);
+        OnMessage("/signout", OnSignOutAsync);
+        OnMessage("signout", OnSignOutAsync);
         OnActivity(ActivityTypes.Message, OnMessageAsync);
+        UserAuthorization.OnUserSignInFailure(async (
+            context, state, handler, response, initiatingActivity, cancellationToken) =>
+        {
+            _logger.LogWarning("user_signin_failed handler={Handler} cause={Cause}",
+                handler, response.Cause);
+            await context.SendActivityAsync(
+                "Graph sign-in failed. Send /signout, then /me to retry. Your tenant may require administrator consent.",
+                cancellationToken: cancellationToken);
+        });
         OnTurnError(OnErrorAsync);
     }
 
@@ -61,6 +74,39 @@ public sealed partial class ScreenSupportAgent : AgentApplication
 
     public static Uri CompanionLink(Uri publicUrl, string pairingCode) =>
         new(publicUrl, $"/#pair={Uri.EscapeDataString(pairingCode)}");
+
+    private async Task OnSignOutAsync(
+        ITurnContext context, ITurnState state, CancellationToken cancellationToken)
+    {
+        ChannelValidation.Validate(context.Activity, _settings.TenantId);
+        await UserAuthorization.SignOutUserAsync(
+            context, state, "graph", cancellationToken: cancellationToken);
+        await context.SendActivityAsync(
+            "Graph sign-in cleared. Send /me to sign in again.",
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task OnMeAsync(
+        ITurnContext context, ITurnState state, CancellationToken cancellationToken)
+    {
+        var userId = ChannelValidation.Validate(context.Activity, _settings.TenantId);
+        var token = await UserAuthorization.GetTurnTokenAsync(
+            context, "graph", cancellationToken: cancellationToken);
+        try
+        {
+            var profile = await _graph.GetProfileAsync(token, userId, cancellationToken);
+            await context.SendActivityAsync(
+                $"Delegated Graph access confirmed. Signed in as {profile.DisplayName}.",
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception error) when (error is HttpRequestException or InvalidDataException or JsonException)
+        {
+            _logger.LogWarning("graph_profile_failed kind={Kind}", error.GetType().Name);
+            await context.SendActivityAsync(
+                "I couldn't read a matching Graph profile. Send /signout, then /me to retry with your Teams account.",
+                cancellationToken: cancellationToken);
+        }
+    }
 
     private async Task OnMessageAsync(
         ITurnContext turnContext,
@@ -122,21 +168,12 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             return;
         }
 
-        (byte[] Bytes, string ContentType)? attachedImage;
-        try
+        if ((activity.Attachments ?? []).Any(attachment =>
+                attachment.ContentType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true ||
+                attachment.ContentType == "application/vnd.microsoft.teams.file.download.info"))
         {
-            attachedImage = await InboundImageAsync(
-                turnContext, activity, cancellationToken);
-            attachedImage ??= await PostedGraphImageAsync(
-                activity, cancellationToken);
-        }
-        catch (Exception error) when (
-            error is InvalidDataException or IOException or HttpRequestException or BrokerException)
-        {
-            _logger.LogWarning(
-                "attachment_rejected kind={Kind}", error.GetType().Name);
             await turnContext.SendActivityAsync(
-                "I couldn't read that image securely. Attach a PNG or JPEG under 4 MB and try again.",
+                "Screenshots are supported only through the secure sharing companion. Send /share, start sharing, then send /analyze in Teams.",
                 cancellationToken: cancellationToken);
             return;
         }
@@ -147,11 +184,7 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             text =
                 "/analyze Please inspect the current screen and help with the visible issue.";
         }
-        if (string.IsNullOrEmpty(text) && attachedImage is not null)
-        {
-            text = "Please analyze the attached screenshot.";
-        }
-        else if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text))
         {
             text = "/start";
         }
@@ -246,18 +279,17 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         }
 
         await ProcessAsync(
-            session, command, turnContext, attachedImage, cancellationToken);
+            session, command, turnContext, cancellationToken);
     }
 
     private async Task ProcessAsync(
         string sessionId,
         string commandId,
         ITurnContext turnContext,
-        (byte[] Bytes, string ContentType)? providedImage,
         CancellationToken cancellationToken)
     {
         var completed = await ExecuteAsync(
-            sessionId, commandId, providedImage, cancellationToken);
+            sessionId, commandId, cancellationToken);
         if (completed is null)
         {
             return;
@@ -289,7 +321,6 @@ public sealed partial class ScreenSupportAgent : AgentApplication
     private async Task<(string Result, string ExpectedStatus)?> ExecuteAsync(
         string sessionId,
         string commandId,
-        (byte[] Bytes, string ContentType)? providedImage,
         CancellationToken cancellationToken)
     {
         var path = $"/internal/sessions/{sessionId}/commands/{commandId}";
@@ -310,8 +341,8 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(120));
-            var image = providedImage;
-            if (command.GetProperty("analyze").GetBoolean() && image is null)
+            (byte[] Bytes, string ContentType)? image = null;
+            if (command.GetProperty("analyze").GetBoolean())
             {
                 image = await _broker.PostBytesAsync(
                     $"/internal/sessions/{sessionId}/capture",
@@ -382,100 +413,6 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         }
     }
 
-    private async Task<(byte[] Bytes, string ContentType)?> InboundImageAsync(
-        ITurnContext turnContext,
-        IActivity activity,
-        CancellationToken cancellationToken)
-    {
-        foreach (var attachment in activity.Attachments ?? [])
-        {
-            var type = attachment.ContentType;
-            if (type is not ("image/jpeg" or "image/png") ||
-                string.IsNullOrEmpty(attachment.ContentUrl))
-            {
-                continue;
-            }
-            byte[] bytes;
-            var prefix = $"data:{type};base64,";
-            if (attachment.ContentUrl.StartsWith(
-                    prefix, StringComparison.Ordinal))
-            {
-                try
-                {
-                    bytes = Convert.FromBase64String(
-                        attachment.ContentUrl[prefix.Length..]);
-                }
-                catch (FormatException error)
-                {
-                    throw new InvalidDataException(
-                        "The attached image is not valid base64.", error);
-                }
-            }
-            else
-            {
-                var source = new Uri(activity.ServiceUrl);
-                var target = new Uri(attachment.ContentUrl);
-                var match = AttachmentPath().Match(target.AbsolutePath);
-                if (target.Scheme != Uri.UriSchemeHttps ||
-                    target.Host != source.Host || !match.Success)
-                {
-                    throw new InvalidDataException(
-                        "The attached image URL is not a trusted Teams attachment.");
-                }
-                var connector = turnContext.Services.Get<IConnectorClient>() ??
-                    throw new InvalidDataException(
-                        "The Teams attachment client is unavailable.");
-                await using var stream =
-                    await connector.Attachments.GetAttachmentAsync(
-                        Uri.UnescapeDataString(match.Groups[1].Value),
-                        Uri.UnescapeDataString(match.Groups[2].Value),
-                        cancellationToken);
-                using var memory = new MemoryStream();
-                await stream.CopyToAsync(memory, cancellationToken);
-                bytes = memory.ToArray();
-            }
-            if (bytes.Length is 0 or > 4 * 1024 * 1024)
-            {
-                throw new InvalidDataException(
-                    "The attached image is empty or too large.");
-            }
-            SupportModel.ImageDataUrl(bytes, type);
-            return (bytes, type);
-        }
-        return null;
-    }
-
-    private async Task<(byte[] Bytes, string ContentType)?> PostedGraphImageAsync(
-        IActivity activity, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(activity.Id) ||
-            !(activity.Text ?? "").Contains(
-                GraphScreenshotText, StringComparison.Ordinal))
-        {
-            return null;
-        }
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            try
-            {
-                return await _broker.PostBytesAsync(
-                    $"/internal/messages/{Uri.EscapeDataString(activity.Id)}/frame",
-                    new { },
-                    cancellationToken);
-            }
-            catch (BrokerException error)
-                when (error.StatusCode == HttpStatusCode.NotFound)
-            {
-                if (attempt == 9)
-                {
-                    return null;
-                }
-                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
-            }
-        }
-        return null;
-    }
-
     private async Task OnErrorAsync(
         ITurnContext turnContext,
         ITurnState turnState,
@@ -513,9 +450,6 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             DefaultIgnoreCondition =
                 System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
         };
-
-    [GeneratedRegex(@"(?:^|/)v3/attachments/([^/]+)/views/([^/]+)$")]
-    private static partial Regex AttachmentPath();
 
     [GeneratedRegex(@"^[A-Za-z0-9_.:-]{1,128}$")]
     private static partial Regex DiagnosticPattern();

@@ -60,7 +60,9 @@ public sealed record AgentSettings(
         const string connection = "Connections:ServiceConnection:Settings";
         var botClientId = Required($"{connection}:ClientId");
         var authType = Required($"{connection}:AuthType");
-        if (authType != (local ? "ClientSecret" : "IdentityProxyManager"))
+        if (local
+            ? authType is not ("ClientSecret" or "WorkloadIdentity")
+            : authType != "IdentityProxyManager")
         {
             throw new InvalidOperationException(
                 "ServiceConnection AuthType must match SUPPORT_LOCAL.");
@@ -68,7 +70,7 @@ public sealed record AgentSettings(
         _ = Required($"{connection}:AuthorityEndpoint");
         if (local)
         {
-            _ = Required($"{connection}:ClientSecret");
+            _ = Required($"{connection}:{(authType == "WorkloadIdentity" ? "FederatedTokenFile" : "ClientSecret")}");
         }
         return new AgentSettings(
             Required("TENANT_ID"),

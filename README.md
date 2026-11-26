@@ -24,18 +24,20 @@ The browser never starts agent work, and the broker never invokes the agent.
 
 ## Hosting
 
-- **Teams:** a Teams-managed bot registration routes personal-chat activities to
-  the ASP.NET Core agent endpoint. The app package owns both the Chat and Live session tabs;
-  it does not create an Agent 365 teammate user or an Azure Bot resource.
+- **Teams:** the hosted deployment creates an Azure Bot with a Teams channel,
+  bound to the hosted agent identity. Local tooling can use a Teams-managed bot
+  registration instead. The app package owns both the Chat and Live session tabs;
+  it does not create an Agent 365 teammate user.
 - **Foundry:** .NET 10 source bundle, raw Activity Protocol, and Microsoft 365
   Agents SDK. Teams is the only place to send messages or request analysis.
-- **Existing Azure App Service:** the ASP.NET Core backend and built React UI in one
-  code/ZIP deployment to your configured existing web app.
+- **Azure App Service:** the ASP.NET Core backend and built React UI in one
+  code/ZIP deployment to your configured web app.
 - **Azure Tables:** conversation bindings, text transcript, and command metadata.
   Screenshots are relayed transiently and never archived by this application.
 
-Neither deployment needs Docker. The existing Foundry project and `gpt-5.4`
-deployment are reused.
+Neither deployment needs Docker. The normal deployment reuses a Foundry project
+and `gpt-5.4` deployment; the foundation template can create them for a fresh
+environment.
 
 ## Development
 
@@ -79,8 +81,7 @@ teams app create --name "Teams Support" \
 python3 scripts/configure-identity.py --app-id <api-app-id> --url https://<web-host>
 python3 scripts/configure-local.py --web-url https://<web-host> \
   --tenant-id <tenant-id> --api-client-id <api-app-id> \
-  --teams-app-id <teams-manifest-app-id> \
-  --api-env .api.env --bot-env .teams.env \
+  --bot-env .teams.env \
   --bot-principal-id <service-principal-object-id> \
   --model-endpoint https://<foundry-account-name>.openai.azure.com/openai/v1/
 python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
@@ -100,10 +101,94 @@ not source dependencies, secrets, or local build output. Foundry builds the C#
 project under `src/agent/dotnet` using the `dotnet_10` runtime and
 `codeConfiguration` in `azure.yaml`.
 
+## Bot SSO and delegated Graph
+
+The `/me` command uses the Agents SDK's `graph` user-authorization handler to call
+Graph with delegated `User.Read`. Ordinary chat and capture commands do not require
+Graph sign-in. The returned profile must match the Teams sender's Entra object ID;
+tokens are never returned to chat, the companion, or logs. `/signout` clears the
+bot's cached Graph authorization after a completed sign-in.
+
+Reuse the companion API registration for the Azure Bot OAuth connection:
+
+```sh
+python3 scripts/configure-identity.py --app-id <api-app-id> \
+  --url https://<web-host> --bot-client-id <hosted-bot-id>
+python3 scripts/configure-bot-sso.py --subscription <subscription-id> \
+  --resource-group <resource-group> --bot-name <azure-bot-name> \
+  --app-id <api-app-id> --tenant-id <tenant-id> \
+  --resource-uri api://<web-host>/botid-<hosted-bot-id>
+python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
+  --bot-client-id <hosted-bot-id> --api-client-id <api-app-id> \
+  --web-url https://<web-host> --message-url https://<message-host> \
+  --bot-sso --version 2.2.0
+```
+
+An existing matching `AAD v2 with Federated Credentials` connection is preserved
+by the configuration script without requiring an OAuth client secret. Configure
+the SSO app's federated credential to trust Bot Service Token Store and use the
+same unique identifier in the connection. Federation changes the connection's
+client authentication, not the Teams token audience, Graph consent, or agent code.
+See [Bot Service federated user authorization](https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/azure-bot-user-authorization-federated-credentials).
+The broker does not need an OAuth client secret.
+
+For creation of a secret-backed connection, supply `API_CLIENT_SECRET` securely
+to the OAuth configuration script; do not put
+it in command arguments or the agent's settings. The script uses an owner-only
+temporary request file and removes it afterward. The identity script adds the
+Bot Framework OAuth web redirect and `User.Read`, retaining existing Graph
+permissions, scopes, and preauthorized clients. Existing tab resource URIs are
+retained during migration.
+
+Set the broker's `API_RESOURCE_URI` and the AZD environment's corresponding value
+to `api://<web-host>/botid-<hosted-bot-id>`. This URI must match the manifest's
+`webApplicationInfo.resource`, an exposed API identifier URI, and the OAuth
+connection's token exchange URL. `webApplicationInfo.id` remains the API app ID,
+not the hosted bot ID. The package includes `token.botframework.com`.
+
+Deploy the updated agent and upload the new Teams package, then send `/me`.
+The first attempt may require consent or interactive sign-in; tenant policy may
+require administrator approval. A readiness probe cannot verify end-user SSO:
+success is the bot replying with a matching Graph profile in the real Teams chat.
+
 ## Deployment safety
 
+For a fresh deployment, `infra/foundation.bicep` creates a dedicated resource
+group, Linux B1 App Service plan and web app, broker identity, Foundry account,
+project, and `gpt-5.4` deployment. Validate and preview this subscription-scoped
+template before deploying it:
+
+```sh
+az deployment sub what-if --location australiaeast \
+  --template-file infra/foundation.bicep \
+  --parameters location=australiaeast resourceGroupName=<dedicated-resource-group> \
+    principalId=<developer-object-id> environmentName=<azd-environment>
+az deployment sub create --name teams-support-foundation --location australiaeast \
+  --template-file infra/foundation.bicep \
+  --parameters location=australiaeast resourceGroupName=<dedicated-resource-group> \
+    principalId=<developer-object-id> environmentName=<azd-environment>
+```
+
+Record the foundation outputs in the private `azd` environment before running
+`azd provision`: `SERVICE_BROKER_RESOURCE_NAME`, `FOUNDRY_ACCOUNT_NAME`,
+`FOUNDRY_PROJECT_ENDPOINT`, `AZURE_AI_PROJECT_ID`, `MODEL_ENDPOINT`, `BROKER_URL`,
+and `PUBLIC_URL`. Set `AZURE_RESOURCE_GROUP` to the same dedicated group.
+For the first provision, set
+`AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID` to an empty value: the
+agent's model role is deferred until its identity exists. After the first agent
+deployment records that identity, rerun `azd provision` and verify the model
+role. Redeploy `support-agent` so its SDK connection client ID resolves to the
+generated identity before sending Teams messages.
+Configure the API ID plus private `COMPANION_SESSION_SECRET`; the secret is
+forwarded to the broker without being embedded in its package.
+Rebind the API application's identifier
+URI and browser redirect to the new web URL, then regenerate the Teams package
+using the deployed hosted agent's bot identity. Existing registrations and
+delegated consent are not replaced by the foundation template.
+
 Configure your existing App Service to host the companion on the .NET 10 runtime.
-No new App Service Plan or Web App is created by this repository.
+The normal `infra/main.bicep` deployment does not create a new plan or web app;
+only the explicitly selected foundation template does.
 Build locally with `dotnet publish`, then use direct ZIP deployment. The React
 workspace is compiled by the web project's MSBuild targets and published under
 `wwwroot`; Node is a build-time tool only and is not required by the running app.
@@ -114,14 +199,15 @@ The companion enforces its own Entra token and session-cookie authentication.
 Review any existing App Service authentication settings before deploying over
 another application; do not change authentication without approval.
 
-Do not use `azd down`: the resource group contains unrelated existing services.
+Do not use `azd down` against a reused shared resource group: it can contain
+unrelated existing services.
 The current Bicep references the existing App Service and configures its Linux
 runtime as `DOTNETCORE|10.0`; it does not create a replacement site or plan.
 
 Set deployment-specific values in your private `azd` environment before provisioning
 or deploying: `AZURE_TENANT_ID`, `AZURE_LOCATION`, `SERVICE_BROKER_RESOURCE_NAME`,
 `FOUNDRY_ACCOUNT_NAME`, `FOUNDRY_PROJECT_ENDPOINT`, `MODEL_ENDPOINT`,
-`API_CLIENT_ID`, `TEAMS_APP_ID`, and `API_RESOURCE_URI`.
+`API_CLIENT_ID` and `API_RESOURCE_URI`.
 `AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID` must identify the hosted
 agent's service principal for the model-access role assignment. Identity output
 variables in `azure.yaml` must match the identity created for your hosted agent.
@@ -150,36 +236,15 @@ second sign-in is required. Click Start Sharing to choose the screen or window.
 Send `/analyze` or use the agent's Analyze card button in Teams to authorize one fresh screenshot.
 Ordinary text chat does not upload images.
 
-The Live session tab and external sharing window also expose **Send screenshot
-to Teams**. The sharing window can request the operation, but it never receives
-a Teams or Graph token. The open Teams tab authorizes the request with Teams
-SSO. The broker exchanges the Teams token through OAuth on-behalf-of and resolves
-the signed-in user's installed app using `TEAMS_APP_ID` (the manifest's `id`,
-not the bot or API client ID). Graph's installed-app `/chat` endpoint supplies the
-personal chat ID; a personal static tab need not provide `context.chat.id`.
-This requires delegated `TeamsAppInstallation.ReadForUser` and `ChatMessage.Send`
-with consent. The broker then captures one fresh frame and posts the image.
-It does not accept a destination chat ID from the browser.
-The message is posted as the signed-in user,
-and Teams wakes the agent through the ordinary inbound message Activity. Teams
-does not expose a Graph-hosted inline image to this bot as a normal image
-attachment, so the broker retains the captured bytes in memory for at most two
-minutes under the returned Graph message ID. The Teams-woken agent claims that
-matching frame once; no screenshot is written to application storage. This path
-does not call or wake the agent process directly.
+Screenshots use only the authenticated companion-to-agent back-channel. There
+is no screenshot-post button or Graph image-posting endpoint. Teams image
+attachments are not processed; the agent directs users to `/share` and
+`/analyze` instead. The broker no longer requires `ChatMessage.Send`,
+`TeamsAppInstallation.ReadForUser`, or an OAuth client secret. Existing Entra
+permission grants are not automatically revoked by configuration scripts.
 
-Users can also attach a PNG or JPEG directly to a Teams message. The agent
-downloads trusted Connector attachments with channel authentication, validates
-their bytes, type, dimensions, and size, and sends the image to the same vision
-model path. Arbitrary attachment URLs are rejected.
-
-The companion shows a read-only transcript and screenshot-post button; it has no
-chat input. The button waits up to 60 seconds for the open Teams tab to authorize
-the post; an expired request is cleared and shown as an error in both windows.
-Graph calls have a 15-second timeout each. Failures are also visible in both
-windows; after an uncertain send, check Teams before retrying to avoid duplicates.
-Stop
-Sharing ends capture but keeps text chat in Teams.
+The companion shows a read-only transcript and capture controls; it has no chat
+input. Stop Sharing ends capture but keeps text chat in Teams.
 End Session deletes the app-owned transcript and invalidates pairing; it does not
 delete copies already retained by Teams or the model provider.
 
@@ -198,6 +263,10 @@ Teams turn. There is no broker-to-agent invocation, WebSocket, or SignalR servic
 Chromium browsers use `ImageCapture.grabFrame()` to take the requested still
 directly from the already-authorized display track; the video preview callback
 remains a fallback.
+
+The current relay uses process-local capture waiters and requires a single
+broker instance. Multi-instance scale-out needs shared capture coordination and
+startup recovery that does not cancel other instances' active sessions.
 
 ## Verification status
 

@@ -5,6 +5,7 @@ using Microsoft.Agents.Hosting.AspNetCore;
 using Microsoft.AspNetCore.HttpLogging;
 using System.Security.Claims;
 using TeamsSupport.Agent;
+using IMiddleware = Microsoft.Agents.Builder.IMiddleware;
 
 var builder = WebApplication.CreateBuilder(args);
 var settings = AgentSettings.Load(builder.Configuration);
@@ -15,16 +16,28 @@ var foundryHosted = !settings.Local &&
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenCredential>(_ =>
     settings.Local
-        ? new AzureCliCredential(new AzureCliCredentialOptions
-        {
-            TenantId = settings.TenantId,
-        })
+        ? builder.Configuration["Connections:ServiceConnection:Settings:AuthType"] == "WorkloadIdentity"
+            ? new WorkloadIdentityCredential(new WorkloadIdentityCredentialOptions
+            {
+                TenantId = settings.TenantId,
+                ClientId = settings.BotClientId,
+                TokenFilePath = builder.Configuration["Connections:ServiceConnection:Settings:FederatedTokenFile"],
+            })
+            : new AzureCliCredential(new AzureCliCredentialOptions
+            {
+                TenantId = settings.TenantId,
+            })
         : new DefaultAzureCredential(new DefaultAzureCredentialOptions
         {
             TenantId = settings.TenantId,
         }));
 builder.Services.AddHttpClient<BrokerClient>();
 builder.Services.AddHttpClient<SupportModel>();
+builder.Services.AddHttpClient<DelegatedGraphClient>();
+builder.Services.AddSingleton<IMiddleware[]>(services =>
+[
+    ActivatorUtilities.CreateInstance<TeamsSsoValidationMiddleware>(services),
+]);
 builder.Services.AddHttpLogging(options =>
 {
     options.LoggingFields = HttpLoggingFields.RequestMethod |

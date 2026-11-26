@@ -16,8 +16,6 @@ export interface SupportSession {
   generation: number;
   events: SessionEvent[];
   pendingCapture?: { id: string; generation: number };
-  graphPostRequest?: { id: string; status: "pending" | "processing"; expiresAt: number; generation: number };
-  graphPostError?: string;
   busy: boolean;
 }
 
