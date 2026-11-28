@@ -9,11 +9,13 @@ orchestration framework for this single-model workflow.
 
 The ASP.NET Core broker authenticates user and service JWTs separately,
 maintains owner-bound support sessions in Azure Tables, and relays on-demand
-screenshots in memory. The Teams tab keeps its Entra token and mints a single-use
+screenshots through a short-lived private Blob container (Azurite locally).
+The Teams tab keeps its Entra token and mints a single-use
 browser handoff. The external React companion exchanges that code for an
 `HttpOnly` cookie restricted to one support session, then supplies local video
 preview, Start Sharing, Stop, and the mirrored transcript. Messages and analysis
-requests originate only in Teams.
+requests originate only in Teams, or its explicitly enabled local Playground
+simulation during development.
 
 For local development, Teams Developer CLI creates a Teams-managed conventional
 bot registration. It supplies the Entra app identity and routes activities to
@@ -35,8 +37,9 @@ flowchart LR
     Agent e5@-- Authenticated screenshot request --> Web
     Web -- Image bytes in the same HTTP response --> Agent
     Web <--> Tables[Azure Tables: text and metadata]
+    Web e6@<--> Blobs[Private Blobs: expiring screenshots]
     classDef animated stroke-dasharray: 9,5,stroke-dashoffset: 900,animation: dash 30s linear infinite;
-    class e1,e2,e3,e4,e5 animated;
+    class e1,e2,e3,e4,e5,e6 animated;
 ```
 
 ```mermaid
@@ -45,9 +48,11 @@ flowchart TD
     Request --> Pending[Broker records pending capture and waits]
     Pending --> Poll[Sharing browser polls session once per second]
     Poll --> Preview[Browser captures a fresh frame]
-    Preview e2@--> Memory[Transient frame relay]
+    Preview e2@--> Memory[Short-lived private Blob relay]
     Memory --> Response[Broker returns image in the waiting HTTP response]
-    Response e3@--> Vision[Agent sends image input to vision model]
+    Response --> Receipt[Agent validates image and acknowledges receipt]
+    Receipt --> DeleteImage[Broker deletes screenshot blob]
+    DeleteImage e3@--> Vision[Agent sends image input to vision model]
     Vision --> Answer[Text answer]
     Answer --> History[Application transcript]
     Answer --> Delivery[SDK reply into the original Teams conversation]
@@ -114,7 +119,23 @@ The broker does not require a Graph OAuth client secret or image-posting scopes.
 App limits: one pending analysis per user, JPEG/PNG only, 4 MiB encoded size,
 1920-pixel longest edge, capture request expiry at 30 seconds, and analysis
 deadline at 120 seconds. The agent's broker HTTP client timeout is 40 seconds.
-No automatic image retry or durable image storage.
+No automatic image retry. The broker persists image bytes in private Blobs
+with a five-minute expiry; images are not stored in Tables or transcripts.
+The capture response includes `X-Capture-Id`. After receiving and validating
+the complete JPEG/PNG, the agent acknowledges that capture through the
+authenticated, session/command-bound acknowledgement route. Deletion completes
+before the client returns the image for model processing. Repeated
+acknowledgements are harmless; an unsuccessful acknowledgement fails explicitly.
+
+Stop, End, command completion, and command failure also delete remaining session
+images. A hosted cleanup service runs immediately and once per minute thereafter
+to delete expired blobs, including upload orphans and images left by crashed
+instances. Expiry is stored with the immutable blob, independently of the session
+record, so deleting a session does not erase the cleanup information. Expired
+images are refused before download and rechecked after download. Storage outages
+can delay physical deletion; cleanup failures are logged without image content
+and retried at the next sweep. Blob creation is conditional and cannot overwrite
+an existing capture.
 
 The agent replies using the incoming Teams turn context. The companion cannot
 post messages or images to Teams.
@@ -138,6 +159,109 @@ set `store=False`; this is not a promise about all provider-side retention.
 The application does not post screenshots into Teams conversations.
 Agent automatic instrumentation is disabled to avoid unexpected payload capture;
 application logs contain operation metadata and safe failure categories.
+The ephemeral Blob account must not retain deleted copies through soft delete,
+versioning, snapshots, or backups. That dedicated cloud account and its identity
+permissions are a later deployment increment, not a change to an existing account.
+
+## Increment 1 local verification
+
+The screenshot storage slice has been tested against an isolated Azurite instance:
+immutable/private blobs, scope and generation isolation, restart-safe reads,
+expiry, acknowledgement deletion, Stop/End/completion/failure deletion, and
+cleanup after a simulated deletion outage. Synthetic HTTP testing exercised the
+real broker's bind, handoff redemption, sharing, capture, upload, acknowledgement,
+and end-session routes. The image bytes matched exactly, anonymous
+acknowledgement was rejected, and repeated acknowledgements returned no content.
+
+The agent unit tests cover valid receipt acknowledgements, corrupt or unidentified
+responses (no acknowledgement), and failed acknowledgements (no image returned
+for model processing). Those storage-slice checks did not require a live model
+call, Teams interaction, or cloud deployment.
+
+## Local M365 Agents Playground
+
+`npm run start:playground` builds and starts the app, isolated in-memory Azurite,
+and Microsoft 365 Agents Playground. All listeners are loopback-only.
+Only model settings are read from private configuration; the launcher generates
+ephemeral local service secrets and uses a synthetic bot identity. No Entra or
+Teams registration is changed. Azurite data is discarded when the launcher exits.
+The launcher refuses occupied ports and shuts down only its own child processes.
+Playground telemetry and event recording are disabled; local diagnostic files
+are kept in the ignored, owner-only `.azure/playground` directory.
+
+The opt-in `/playground/messages` endpoint requires `SUPPORT_LOCAL=1`,
+the Development environment, and `Playground:Enabled=true`. It rejects remote
+peers, forwarded requests, external Host values, and external browser origins.
+It maps messages to one configured simulated user and personal conversation,
+then runs the existing SDK middleware and agent through a request-scoped
+`ChannelAdapter`. Replies return inline using Playground's `expectReplies`
+delivery mode; the simulated Teams connector URL is never contacted.
+Installation/conversation updates are acknowledged without creating commands.
+Delegated sign-in is unavailable in this simulation. The production Activity
+routes and their authentication and identity validation remain unchanged.
+
+Chrome acceptance verified that a real Playground message renders the sharing
+card and its link opens the React companion, which redeems its session cookie
+and can read its authenticated session on localhost. A synthetic browser stream
+remained local until an explicit analysis request uploaded one frame through
+the normal back-channel. The initial model check exposed a deleted endpoint in
+private local configuration; it was corrected to the existing model account.
+The user then explicitly approved an account-scoped Cognitive Services OpenAI
+User assignment for the current CLI identity; ARM readback verified its exact
+role, principal, and scope. No model deployment or bot registration was changed.
+After propagation, full Chrome acceptance verified one explicitly requested
+synthetic screenshot, the live model correctly reading its build reference,
+and the answer appearing in both Playground and the companion transcript.
+End session then revoked companion access (HTTP 401). The OS screen picker was
+replaced only in the test browser with a synthetic canvas stream; real desktop
+selection remains a manual check. The agent suite passes 86 tests, and the
+launcher checks pass four Python and two Node tests.
+
+```mermaid
+flowchart LR
+    Playground[M365 Agents Playground: simulated local user] e1@<--> Local[Loopback-only SDK transport]
+    Local e2@<--> Agent[Existing support agent]
+    Agent <--> Broker[Local broker]
+    Companion[React companion on localhost] e3@<--> Broker
+    Broker <--> Azurite[Isolated Azurite: Tables and private Blobs]
+    Agent e4@<--> Model[Azure model deployment]
+    classDef animated stroke-dasharray: 9,5,stroke-dashoffset: 900,animation: dash 30s linear infinite;
+    class e1,e2,e3,e4 animated;
+```
+
+## Increments 4 & 5: Magentic Bot + Foundry Responses Screen Specialist
+
+The Teams bot (`src/agent/dotnet/`) now orchestrates turns with Microsoft Agent
+Framework's bounded Magentic workflow (`AgentWorkflowBuilder.CreateMagenticBuilderWith`
+in `Microsoft.Agents.AI.Workflows` `1.28.0`) coordinating `SupportManager`,
+`SupportAdvisor`, and `ScreenSpecialist` (`MaxRounds=8`, `MaxStalls=2`,
+`MaxResets=1`, `RequirePlanSignoff=false`).
+
+The `ScreenSpecialist` runs as a separate .NET 10 Foundry Hosted Agent service
+(`src/screen-agent/dotnet/`) using `Microsoft.Agents.AI.Foundry.Hosting`
+(`AddAgentServerCore` / `AddFoundryResponses` / `MapFoundryResponses`) over
+Foundry's native `POST /responses` protocol on port `8089` locally. It attaches
+`InMemoryChatHistoryProvider` to `ChatClientAgent` and persists sessions via
+`FileSystemAgentSessionStore` (`SCREEN_SESSION_STORE_DIR`).
+
+Key boundaries preserved:
+- Bot owns capture authorization (`/analyze` or card button) and enforces
+  at-most-once capture per turn via `TurnCaptureContext`.
+- `ScreenSpecialist` fetches and validates screenshots from the broker,
+  acknowledges/deletes the Blob, and returns text-only Responses output so raw
+  images never enter the bot's Magentic transcript.
+- `ScreenSpecialistClient` chains `previous_response_id` per support session so
+  follow-up questions without `/analyze` query the persisted ScreenSpecialist
+  conversation without triggering a new screen capture.
+- The companion browser capture is restricted to browser tabs (`displaySurface:
+  "browser"`, `selfBrowserSurface: "exclude"`, `surfaceSwitching: "exclude"`).
+
+Verified with 91 `SupportAgent.Tests`, 4 `ScreenSpecialist.Tests` (including
+auth, header validation, and 2-turn `previous_response_id` image persistence
+without recapture), 14 non-Azurite `SupportWeb.Tests`, 4 Python launcher tests,
+52 Vitest tests, and a live 2-turn Chrome/Playwright E2E acceptance test against
+`gpt-5.4` via M365 Agents Playground (`LOCAL-BUILD-742` on Turn 1 with 1 upload;
+`graeme-demo` on Turn 2 with 0 additional uploads).
 
 ## Evidence and remaining gates
 

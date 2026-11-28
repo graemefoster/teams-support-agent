@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Azure.Data.Tables;
 using Azure.Identity;
+using Azure.Storage.Blobs;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.FileProviders;
 using TeamsSupport.Web;
@@ -21,12 +22,26 @@ var clientId = Identifier("API_CLIENT_ID");
 var tenantId = Identifier("TENANT_ID");
 var agentClientId = OptionalIdentifier("AGENT_CLIENT_ID");
 var resourceUri = ApiResource("API_RESOURCE_URI", clientId, agentClientId);
+var additionalServicePrincipals = (Environment.GetEnvironmentVariable("ADDITIONAL_SERVICE_PRINCIPAL_IDS") ?? "")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .Select(value => Guid.TryParse(value, out var parsed)
+        ? parsed.ToString()
+        : throw new InvalidOperationException("ADDITIONAL_SERVICE_PRINCIPAL_IDS must contain valid GUIDs."))
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+var devServiceUsers = (Environment.GetEnvironmentVariable("DEV_SERVICE_USER_IDS") ?? "")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .Select(value => Guid.TryParse(value, out var parsed)
+        ? parsed.ToString()
+        : throw new InvalidOperationException("DEV_SERVICE_USER_IDS must contain valid GUIDs."))
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
 var authConfiguration = new AuthConfiguration(
     tenantId,
     clientId,
     resourceUri,
     Identifier("AGENT_PRINCIPAL_ID"),
-    agentClientId);
+    agentClientId,
+    additionalServicePrincipals.Count > 0 ? additionalServicePrincipals : null,
+    devServiceUsers.Count > 0 ? devServiceUsers : null);
 var mode = Environment.GetEnvironmentVariable("SUPPORT_LOCAL") ?? "0";
 if (mode is not ("0" or "1"))
 {
@@ -43,7 +58,7 @@ var tableName = Environment.GetEnvironmentVariable("TABLE_NAME") ?? "SupportSess
 TableClient table;
 if (local)
 {
-    table = new TableClient("UseDevelopmentStorage=true", tableName);
+    table = new TableClient(builder.Configuration["Storage:DevelopmentConnectionString"], tableName);
     await table.CreateIfNotExistsAsync();
 }
 else
@@ -54,12 +69,51 @@ else
         new DefaultAzureCredential());
 }
 
-var broker = new Broker(new AzureTableSessionStore(table, tenantId), tenantId);
-await broker.RecoverAsync();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddMcpServer(options =>
+{
+    options.ServerInfo = new() { Name = "TeamsSupportBrokerMcp", Version = "1.0.0" };
+})
+    .WithHttpTransport(options => options.Stateless = true)
+    .WithTools<ScreenCaptureMcpTools>();
+builder.Services.AddOptions<ScreenshotOptions>()
+    .BindConfiguration("Screenshots")
+    .ValidateDataAnnotations()
+    .Validate(options => options.Retention > TimeSpan.Zero &&
+        options.Retention <= TimeSpan.FromMinutes(5),
+        "Screenshot retention must be positive and no longer than five minutes.")
+    .Validate(options => options.SweepInterval > TimeSpan.Zero &&
+        options.SweepInterval <= TimeSpan.FromMinutes(1),
+        "Screenshot sweep interval must be positive and no longer than one minute.")
+    .Validate(options => local ||
+        Uri.TryCreate(options.ServiceUri, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.Query) &&
+        string.IsNullOrEmpty(uri.UserInfo),
+        "Screenshots:ServiceUri must be an HTTPS Blob service URI without credentials.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(services =>
+{
+    var configuration = services.GetRequiredService<
+        Microsoft.Extensions.Options.IOptions<ScreenshotOptions>>().Value;
+    var blobs = local
+        ? new BlobServiceClient(builder.Configuration["Storage:DevelopmentConnectionString"])
+        : new BlobServiceClient(new Uri(configuration.ServiceUri), new DefaultAzureCredential());
+    return blobs.GetBlobContainerClient(configuration.ContainerName);
+});
+builder.Services.AddSingleton<IScreenshotStore, BlobScreenshotStore>();
+builder.Services.AddHostedService<ScreenshotCleanupService>();
+builder.Services.AddSingleton<ISessionStore>(new AzureTableSessionStore(table, tenantId));
+builder.Services.AddSingleton(services => new Broker(
+    services.GetRequiredService<ISessionStore>(), tenantId,
+    services.GetRequiredService<IScreenshotStore>()));
 builder.Services.AddSingleton(authenticator);
-builder.Services.AddSingleton(broker);
 
 var app = builder.Build();
+if (local)
+{
+    await app.Services.GetRequiredService<BlobContainerClient>().CreateIfNotExistsAsync();
+}
+await app.Services.GetRequiredService<Broker>().RecoverAsync();
 var publicUrl = Environment.GetEnvironmentVariable("PUBLIC_URL");
 var production = app.Environment.IsProduction();
 Uri? developmentOrigin = null;
@@ -345,6 +399,7 @@ app.MapPost("/internal/sessions/{id}/commands/{commandId}/delivery", async (
 });
 
 app.MapPost("/internal/sessions/{id}/capture", async (
+    HttpContext context,
     string id,
     CaptureRequest input,
     Broker service,
@@ -352,8 +407,20 @@ app.MapPost("/internal/sessions/{id}/capture", async (
 {
     var frame = await service.CaptureAsync(
         Uuid(id), Uuid(input.CommandId), cancellationToken);
+    context.Response.Headers["X-Capture-Id"] = frame.CaptureId;
     return Results.Bytes(frame.Bytes, frame.Type);
 });
+
+app.MapPost("/internal/sessions/{id}/commands/{commandId}/captures/{captureId}/ack", async (
+    string id, string commandId, string captureId,
+    Broker service, CancellationToken cancellationToken) =>
+{
+    await service.AcknowledgeCaptureAsync(
+        Uuid(id), Uuid(commandId), Uuid(captureId), cancellationToken);
+    return Results.NoContent();
+});
+
+app.MapMcp("/internal/mcp");
 
 app.MapFallback("/api/{**path}", () =>
     Results.Json(new { error = "not_found", message = "Route not found." },

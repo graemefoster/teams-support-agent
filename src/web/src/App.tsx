@@ -3,7 +3,7 @@ import { Api, ApiError, redeemCompanion } from "./api";
 import type { SupportSession } from "./api";
 import { initializeAuth, SignInRequired, TeamsSignInError } from "./auth";
 import type { AuthClient } from "./auth";
-import { captureFrame } from "./capture";
+import { captureFrame, requestTabCapture, requireTabCapture, TabCaptureError } from "./capture";
 import { getTeamsAuthToken, initializeTeams, isEmbedded, openCompanion } from "./teams";
 
 const PAIR_STORAGE = "support.pendingPair";
@@ -215,13 +215,17 @@ export function App() {
       try {
         const frame = await captureFrame(preview, stream, controller.signal);
         if (atEpoch !== epoch.current || media.current !== stream) return;
+        requireTabCapture(stream);
         await client.request(`/frames/${encodeURIComponent(pending.id)}`, {
           method: "POST",
           body: frame,
           headers: { "Content-Type": frame.type, "X-Capture-Generation": String(pending.generation) },
           signal: controller.signal,
         });
-      } catch (cause) { report(cause); }
+      } catch (cause) {
+        if (cause instanceof TabCaptureError) await stopSharing();
+        report(cause);
+      }
       finally {
         if (upload.current === controller) {
           upload.current = null;
@@ -273,7 +277,7 @@ export function App() {
     setError("");
     try {
       // Keep the picker call directly on the user gesture, before any asynchronous work.
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const stream = await requestTabCapture();
       if (!mounted.current || atEpoch !== epoch.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -375,7 +379,7 @@ export function App() {
 
       {isEmbedded && <section className="browser-notice panel">
         <div><h2>Open the secure capture window</h2>
-          <p>This tab stays connected to your Teams identity. Screen capture opens separately and uses only the screen or window you choose.</p></div>
+          <p>This tab stays connected to your Teams identity. Screen capture opens separately and uses only the browser tab you choose.</p></div>
         <span className={`pill ${session?.sharing ? "sharing" : ""}`}>
           {session?.sharing ? "Sharing window connected" : "Not sharing"}
         </span>
@@ -390,14 +394,14 @@ export function App() {
           <div className="section-heading"><div><p className="eyebrow">01 / SCREEN CONTEXT</p><h2 id="capture-heading">You’re in control</h2></div>
             <span className={`pill ${sharing ? "sharing" : ""}`}>{sharing ? "Sharing" : session?.sharing ? "Sharing elsewhere" : "Not sharing"}</span></div>
           <div className={`preview ${sharing || starting ? "has-stream" : ""}`}>
-            <video ref={video} muted playsInline aria-label="Local preview of your shared screen" />
+            <video ref={video} muted playsInline aria-label="Local preview of your shared browser tab" />
             {!sharing && !starting && <div className="preview-placeholder"><span aria-hidden="true">▣</span>
-              <h3>Your screen stays yours</h3><p>Choose a window or screen when you’re ready. No audio is captured.</p></div>}
-            {starting && <span className="preview-caption">Waiting for screen permission and a live preview…</span>}
+              <h3>Browser-tab sharing only</h3><p>Choose a browser tab. Windows and entire screens are not supported. No audio is captured.</p></div>}
+            {starting && <span className="preview-caption">Waiting for tab permission and a live preview…</span>}
             {sharing && <span className="preview-caption">{capturing ? "Sending one requested screenshot…" : "Local preview · not a live video upload"}</span>}
           </div>
           <button className="primary wide" disabled={!signedIn || !session || sharing || starting || isEmbedded || !!session?.sharing || ended.current}
-            onClick={() => { void startSharing(); }}>{starting ? "Starting…" : sharing ? "Screen sharing is on" : "Start sharing"}</button>
+            onClick={() => { void startSharing(); }}>{starting ? "Starting…" : sharing ? "Tab sharing is on" : "Start sharing"}</button>
           <p className="privacy-note">Screenshots go only to the support agent over the secure back-channel when you request analysis in Teams. They are not posted into your Teams chat.</p>
           <div className="capture-tip"><strong>Keep this sharing window open</strong><p>You can return to Teams after sharing starts. The app sends one fresh screenshot only when you request analysis.</p></div>
         </section>}
@@ -414,7 +418,7 @@ export function App() {
               <h3>{session ? "Keep chatting in Teams" : "Your conversation will appear here"}</h3>
               <p>{session ? isEmbedded
                 ? "Open the sharing app when screen context is needed, then send /analyze in Teams."
-                : "Describe the problem in Teams, or share your screen here and send /analyze in Teams."
+                : "Describe the problem in Teams, or share a browser tab here and send /analyze in Teams."
                 : "Start a chat with the support bot in Teams, then open its secure sharing link."}</p></div>}
             {session?.events.map((event) => <article className={`message ${event.role}`} key={event.id}>
               <div className="message-meta"><strong>{event.role === "assistant" ? "Support agent" : event.role === "system" ? "Session update" : "You"}</strong>

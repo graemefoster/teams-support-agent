@@ -1,14 +1,19 @@
+using System.ClientModel.Primitives;
 using Azure.Core;
 using Azure.Identity;
 using Microsoft.Agents.Builder;
 using Microsoft.Agents.Hosting.AspNetCore;
 using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.Extensions.AI;
+using OpenAI;
+using OpenAI.Responses;
 using System.Security.Claims;
 using TeamsSupport.Agent;
 using IMiddleware = Microsoft.Agents.Builder.IMiddleware;
 
 var builder = WebApplication.CreateBuilder(args);
 var settings = AgentSettings.Load(builder.Configuration);
+builder.AddPlayground(settings);
 var foundryHosted = !settings.Local &&
     !string.IsNullOrWhiteSpace(
         builder.Configuration["FOUNDRY_AGENT_SESSION_ID"]);
@@ -34,6 +39,18 @@ builder.Services.AddSingleton<TokenCredential>(_ =>
 builder.Services.AddHttpClient<BrokerClient>();
 builder.Services.AddHttpClient<SupportModel>();
 builder.Services.AddHttpClient<DelegatedGraphClient>();
+builder.Services.AddSingleton<ScreenConversationStore>();
+builder.Services.AddHttpClient<IScreenSpecialistClient, ScreenSpecialistClient>();
+builder.Services.AddSingleton<IChatClient>(services =>
+{
+    var credential = services.GetRequiredService<TokenCredential>();
+    var openAi = new OpenAIClient(
+        new BearerTokenPolicy(credential, "https://cognitiveservices.azure.com/.default"),
+        new OpenAIClientOptions { Endpoint = settings.ModelEndpoint });
+    return openAi.GetResponsesClient()
+        .AsIChatClientWithStoredOutputDisabled(settings.ModelDeployment);
+});
+builder.Services.AddSingleton<ISupportOrchestrator, MagenticSupportOrchestrator>();
 builder.Services.AddSingleton<IMiddleware[]>(services =>
 [
     ActivatorUtilities.CreateInstance<TeamsSsoValidationMiddleware>(services),
@@ -73,6 +90,7 @@ app.MapGet("/healthz", () => Results.Json(new
 }));
 app.MapGet("/readiness", () => Results.Ok());
 app.MapGet("/liveness", () => Results.Ok());
+app.MapPlayground();
 app.UseAgents();
 app.MapDefaultAgentEndpoints();
 if (foundryHosted)

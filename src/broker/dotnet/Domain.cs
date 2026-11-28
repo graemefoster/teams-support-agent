@@ -44,6 +44,7 @@ public sealed class SupportSession
 public sealed record StoredSession(SupportSession Session, string ETag);
 public sealed record Owner(string TenantId, string UserId, string? SessionId = null);
 public sealed record Frame(byte[] Bytes, string Type);
+public sealed record CapturedFrame(string CaptureId, byte[] Bytes, string Type);
 
 public sealed class ApiException(int statusCode, string code, string message) : Exception(message)
 {

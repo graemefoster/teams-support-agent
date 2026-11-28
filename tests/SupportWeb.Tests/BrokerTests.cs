@@ -25,7 +25,7 @@ public sealed class BrokerTests
     public async Task PairingIsOwnerBoundSingleUseAndNotStoredInPlainText()
     {
         var store = new MemorySessionStore();
-        var broker = new Broker(store, _tenantId);
+        var broker = new Broker(store, _tenantId, new MemoryScreenshotStore());
         var binding = await BindAsync(broker);
         var owner = new Owner(_tenantId, _userId);
 
@@ -50,7 +50,7 @@ public sealed class BrokerTests
     [Fact]
     public async Task DuplicateTeamsActivityCreatesOneCommand()
     {
-        var broker = new Broker(new MemorySessionStore(), _tenantId);
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
         var activityId = Guid.NewGuid().ToString();
         var first = await BindAsync(broker, activityId);
         var second = await BindAsync(broker, activityId);
@@ -63,7 +63,7 @@ public sealed class BrokerTests
     [Fact]
     public async Task TextCommandsCannotRequestBackChannelCaptures()
     {
-        var broker = new Broker(new MemorySessionStore(), _tenantId);
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
         var owner = new Owner(_tenantId, _userId);
         var binding = await BindAsync(broker);
         await broker.PairAsync(owner, Property(binding, "pairingCode"));
@@ -83,8 +83,9 @@ public sealed class BrokerTests
     [Fact]
     public async Task CaptureWaitsForValidatedFrameAndReturnsExactBytes()
     {
+        var screenshots = new MemoryScreenshotStore();
         var broker = new Broker(
-            new MemorySessionStore(), _tenantId, TimeSpan.FromSeconds(2));
+            new MemorySessionStore(), _tenantId, screenshots, TimeSpan.FromSeconds(2));
         var owner = new Owner(_tenantId, _userId);
         var initial = await BindAsync(broker);
         await broker.PairAsync(owner, Property(initial, "pairingCode"));
@@ -125,6 +126,38 @@ public sealed class BrokerTests
         var frame = await captureTask;
         Assert.Equal("image/png", frame.Type);
         Assert.Equal(image, frame.Bytes);
+        Assert.Equal(pending.GetProperty("id").GetString(), frame.CaptureId);
+        Assert.Single(screenshots.Frames);
+        await broker.AcknowledgeCaptureAsync(
+            Property(analysis, "sessionId"), Property(analysis, "commandId"), frame.CaptureId);
+        await broker.AcknowledgeCaptureAsync(
+            Property(analysis, "sessionId"), Property(analysis, "commandId"), frame.CaptureId);
+        Assert.Empty(screenshots.Frames);
+    }
+
+    [Fact]
+    public async Task LongRunningSessionTrimsOldHistoryInsteadOfFailingWithSessionFull()
+    {
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
+        var longReply = new string('x', 1500);
+
+        for (var i = 0; i < 30; i++)
+        {
+            var bound = await BindAsync(broker, Guid.NewGuid().ToString(), $"help turn {i}", false);
+            var sessionId = Property(bound, "sessionId");
+            var commandId = Property(bound, "commandId");
+            await broker.ClaimAsync(sessionId, commandId);
+            await broker.CompleteAsync(sessionId, commandId, $"{longReply} #{i}");
+        }
+
+        var latest = await BindAsync(broker, Guid.NewGuid().ToString(), "help final", false);
+        var claimed = await broker.ClaimAsync(Property(latest, "sessionId"), Property(latest, "commandId"));
+        var history = JsonSerializer.SerializeToElement(claimed, JsonDefaults.Options)
+            .GetProperty("history");
+        Assert.True(history.GetArrayLength() > 0);
+        Assert.Contains(
+            history.EnumerateArray(),
+            e => e.GetProperty("text").GetString() == "help final");
     }
 
     private Task<object> BindAsync(

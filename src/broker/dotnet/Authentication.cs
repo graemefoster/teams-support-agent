@@ -14,7 +14,9 @@ public sealed record AuthConfiguration(
     string ClientId,
     string ResourceUri,
     string AgentPrincipalId,
-    string? AgentClientId)
+    string? AgentClientId,
+    IReadOnlySet<string>? AdditionalServicePrincipalIds = null,
+    IReadOnlySet<string>? DevServiceUserIds = null)
 {
     public static bool SupportsResourceUri(
         string value, string clientId, string? agentClientId) =>
@@ -124,8 +126,19 @@ public sealed class Authenticator
             {
                 var scopes = identity.FindFirst("scp");
                 var client = version == "2.0" ? Claim(identity, "azp") : Claim(identity, "appid");
-                if (objectId != _configuration.AgentPrincipalId || scopes is not null ||
-                    (_configuration.AgentClientId is not null && client != _configuration.AgentClientId))
+                var isPrimaryAgent = scopes is null &&
+                    objectId == _configuration.AgentPrincipalId &&
+                    (_configuration.AgentClientId is null || client == _configuration.AgentClientId);
+                var isAdditionalService = scopes is null &&
+                    _configuration.AdditionalServicePrincipalIds is not null &&
+                    _configuration.AdditionalServicePrincipalIds.Contains(objectId);
+                var isDevCliUser = scopes is not null &&
+                    _configuration.DevServiceUserIds is not null &&
+                    _configuration.DevServiceUserIds.Contains(objectId) &&
+                    client == "04b07795-8ddb-461a-bbee-02f9e1bf7b46" &&
+                    Claim(identity, "scp").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .Contains("access_as_user", StringComparer.Ordinal);
+                if (!isPrimaryAgent && !isAdditionalService && !isDevCliUser)
                 {
                     throw new SecurityTokenException();
                 }

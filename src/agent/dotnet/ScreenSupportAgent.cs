@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -13,9 +14,11 @@ public sealed partial class ScreenSupportAgent : AgentApplication
 {
     private const string AnalysisFailureMessage =
         "I couldn't complete that request because the support service encountered an error. Please try again.";
+    private static readonly TimeSpan ActivityDeduplicationWindow = TimeSpan.FromMinutes(5);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _seenActivities = new(StringComparer.Ordinal);
     private readonly AgentSettings _settings;
     private readonly BrokerClient _broker;
-    private readonly SupportModel _model;
+    private readonly ISupportOrchestrator _orchestrator;
     private readonly DelegatedGraphClient _graph;
     private readonly ILogger<ScreenSupportAgent> _logger;
 
@@ -23,13 +26,13 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         AgentApplicationOptions options,
         AgentSettings settings,
         BrokerClient broker,
-        SupportModel model,
+        ISupportOrchestrator orchestrator,
         DelegatedGraphClient graph,
         ILogger<ScreenSupportAgent> logger) : base(options)
     {
         _settings = settings;
         _broker = broker;
-        _model = model;
+        _orchestrator = orchestrator;
         _graph = graph;
         _logger = logger;
         OnMessage("/me", OnMeAsync, autoSignInHandlers: ["graph"]);
@@ -59,7 +62,9 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         }
         var normalized = text.Trim().ToLowerInvariant();
         return normalized.StartsWith("/analyze", StringComparison.Ordinal) ||
+               normalized.StartsWith("/analyse", StringComparison.Ordinal) ||
                normalized.StartsWith("analyze my screen", StringComparison.Ordinal) ||
+               normalized.StartsWith("analyse my screen", StringComparison.Ordinal) ||
                normalized.StartsWith("look at my screen", StringComparison.Ordinal) ||
                normalized.StartsWith("inspect my screen", StringComparison.Ordinal);
     }
@@ -114,6 +119,11 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         CancellationToken cancellationToken)
     {
         var activity = turnContext.Activity;
+        if (!string.IsNullOrEmpty(activity.Id) && !TryRecordActivity(activity.Id))
+        {
+            _logger.LogInformation("duplicate_activity_ignored activity={ActivityId}", activity.Id);
+            return;
+        }
         var value = JsonSerializer.SerializeToElement(
             activity.Value ?? new { }, JsonOptions);
         JsonElement? boundSession = null;
@@ -288,10 +298,38 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         ITurnContext turnContext,
         CancellationToken cancellationToken)
     {
+        var streamingEnabled =
+            !string.Equals(turnContext.Activity.DeliveryMode, "expectReplies", StringComparison.OrdinalIgnoreCase) &&
+            turnContext.StreamingResponse.IsStreamingChannel;
+        var streamingStarted = false;
+
+        async Task EmitProgressAsync(string status, CancellationToken ct)
+        {
+            if (!streamingEnabled)
+            {
+                return;
+            }
+            try
+            {
+                await turnContext.StreamingResponse.QueueInformativeUpdateAsync(status, ct);
+                streamingStarted = true;
+            }
+            catch (Exception error)
+            {
+                _logger.LogDebug(
+                    "progress_update_skipped command={Command} kind={Kind}",
+                    commandId, error.GetType().Name);
+            }
+        }
+
         var completed = await ExecuteAsync(
-            sessionId, commandId, cancellationToken);
+            sessionId, commandId, EmitProgressAsync, cancellationToken);
         if (completed is null)
         {
+            if (streamingStarted)
+            {
+                await turnContext.StreamingResponse.ResetAsync(CancellationToken.None);
+            }
             return;
         }
         var (result, expectedStatus) = completed.Value;
@@ -301,10 +339,22 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             var current = await _broker.GetAsync(path, cancellationToken);
             if (!DeliveryAllowed(current, expectedStatus))
             {
+                if (streamingStarted)
+                {
+                    await turnContext.StreamingResponse.ResetAsync(CancellationToken.None);
+                }
                 return;
             }
-            await turnContext.SendActivityAsync(
-                result, cancellationToken: cancellationToken);
+            if (streamingStarted)
+            {
+                turnContext.StreamingResponse.QueueTextChunk(result);
+                await turnContext.StreamingResponse.EndStreamAsync(cancellationToken);
+            }
+            else
+            {
+                await turnContext.SendActivityAsync(
+                    result, cancellationToken: cancellationToken);
+            }
             await MarkDeliveryAsync(
                 sessionId, commandId, "sent", cancellationToken);
         }
@@ -321,6 +371,7 @@ public sealed partial class ScreenSupportAgent : AgentApplication
     private async Task<(string Result, string ExpectedStatus)?> ExecuteAsync(
         string sessionId,
         string commandId,
+        Func<string, CancellationToken, Task> onProgress,
         CancellationToken cancellationToken)
     {
         var path = $"/internal/sessions/{sessionId}/commands/{commandId}";
@@ -341,18 +392,13 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(120));
-            (byte[] Bytes, string ContentType)? image = null;
-            if (command.GetProperty("analyze").GetBoolean())
-            {
-                image = await _broker.PostBytesAsync(
-                    $"/internal/sessions/{sessionId}/capture",
-                    new { commandId },
-                    timeout.Token);
-            }
-            var result = await _model.AnswerAsync(
+            var result = await _orchestrator.AnswerAsync(
+                sessionId,
+                commandId,
                 command.GetProperty("text").GetString()!,
                 command.GetProperty("history"),
-                image,
+                command.GetProperty("analyze").GetBoolean(),
+                onProgress,
                 timeout.Token);
             await _broker.PostAsync(
                 $"{path}/complete", new { text = result }, timeout.Token);
@@ -413,6 +459,22 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         }
     }
 
+    private bool TryRecordActivity(string activityId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_seenActivities.Count > 256)
+        {
+            foreach (var entry in _seenActivities)
+            {
+                if (now - entry.Value > ActivityDeduplicationWindow)
+                {
+                    _seenActivities.TryRemove(entry.Key, out _);
+                }
+            }
+        }
+        return _seenActivities.TryAdd(activityId, now);
+    }
+
     private async Task OnErrorAsync(
         ITurnContext turnContext,
         ITurnState turnState,
@@ -421,8 +483,11 @@ public sealed partial class ScreenSupportAgent : AgentApplication
     {
         _logger.LogError(
             "activity_failed kind={Kind}", error.GetType().Name);
+        var message = error is BrokerException { StatusCode: HttpStatusCode.Conflict }
+            ? "Another request is already in progress for this session. Please wait a moment and try again."
+            : "The support service could not complete that request. Please retry.";
         await turnContext.SendActivityAsync(
-            "The support service could not complete that request. Please retry.",
+            message,
             cancellationToken: cancellationToken);
     }
 

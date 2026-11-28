@@ -12,7 +12,9 @@ behavior and pending checks are recorded in [Integration findings](docs/integrat
 
 The diagram shows the **implemented local demo**, not the planned cloud hosting
 described below: the .NET 10 agent and ASP.NET Core broker run locally behind Dev
-Tunnels, Azurite holds text/session state, and the model deployment is in Azure.
+Tunnels or ngrok, Azurite holds text/session state and short-lived screenshot
+blobs, and the model deployment is in Azure. The existing diagram predates the
+Blob-backed screenshot relay.
 
 ![Local Teams support architecture and screenshot flow](docs/diagrams/architecture.svg)
 
@@ -33,7 +35,8 @@ The browser never starts agent work, and the broker never invokes the agent.
 - **Azure App Service:** the ASP.NET Core backend and built React UI in one
   code/ZIP deployment to your configured web app.
 - **Azure Tables:** conversation bindings, text transcript, and command metadata.
-  Screenshots are relayed transiently and never archived by this application.
+- **Private Blob Storage:** short-lived screenshots, deleted after the agent
+  validates and acknowledges receipt. Azurite supplies both storage services locally.
 
 Neither deployment needs Docker. The normal deployment reuses a Foundry project
 and `gpt-5.4` deployment; the foundation template can create them for a fresh
@@ -50,7 +53,8 @@ npm test
 ```
 
 Configure the variables in `.env.example` through your development environment or
-App Service configuration. No development authentication bypass is provided.
+App Service configuration. The production Activity endpoints always require
+their normal authentication; the optional local Playground transport is separate.
 The agent's SDK connection defaults live in `appsettings.json`; deployment-specific
 values use standard .NET configuration overrides such as
 `Connections__ServiceConnection__Settings__ClientId`. Foundry runs the agent on
@@ -70,6 +74,103 @@ the tab. A standalone page opened without a Teams sharing link retains MSAL as a
 fallback. The .NET agent authenticates with the Teams-managed app credential,
 and deployed services use Azure identities where supported.
 Never put access tokens or reusable credentials into source files or sharing links.
+
+### Local Microsoft 365 Agents Playground
+
+With .NET 10, Python 3, Node, Azure CLI, Azurite, and `agentsplayground`
+installed, run:
+
+```sh
+npm run start:playground
+```
+
+The launcher reads only `TENANT_ID`, `MODEL_ENDPOINT`, and `MODEL_DEPLOYMENT`
+from `.env.local` or your environment. Azure CLI must already be signed in to
+that tenant with model access. No real bot credentials, tunnel, or registration
+changes are needed. Use `-- --dotnet /path/to/dotnet` to select an installation
+with the .NET 10 runtime, or `-- --playground-port 56151` if port 56150 is occupied.
+Existing listeners are never stopped.
+The CLI identity needs model data-plane access, such as **Cognitive Services
+OpenAI User** on the model account. The launcher never grants roles; a newly
+approved assignment can take several minutes to propagate.
+
+Open `http://localhost:56150`, send `/share` in Personal Chat, and click
+**Open support companion**. In the companion, click **Start sharing** and
+choose a screen or window; then send `/analyze` in Playground. Keep the companion
+open. Stop sharing or End session when finished. Localhost is a browser secure
+context; the companion keeps its `Secure`, `HttpOnly`, session-scoped cookie.
+Use Chrome or Edge for screen capture.
+If an earlier sharing window was closed without stopping, click **Stop sharing**
+before starting again.
+
+This is an explicitly enabled, **single simulated user** test transport, not
+Teams authentication. Playground's displayed persona does not change the
+configured simulated identity. `/me` and delegated Graph sign-in still require
+Teams. `/api/messages` and `/activity/messages` retain their existing JWT rules.
+The simulation endpoint requires local Development mode and rejects remote,
+forwarded, or non-loopback-origin requests.
+
+The launcher builds the app and runs all application services on loopback.
+Only model inference uses Azure. It uses an isolated, in-memory Azurite account
+on ports 11000-11002; stopping the launcher discards its storage data. Ctrl+C
+stops only its child processes. Private local logs are under `.azure/playground`;
+Playground telemetry and event recording are disabled. The installed Playground
+CLI has no listen-host option, so a process-local Node preload restricts its
+otherwise unspecified TCP listeners to loopback.
+
+### Increment 1: local screenshot persistence
+
+The existing `/share` and `/analyze` flow now persists each validated image in
+Azurite's private `support-screenshots` container. The agent validates the full
+image response before acknowledging receipt, and the broker deletes the blob
+before the image is sent to the model. Stop, End, completion, and failure also
+delete remaining images for that session. Deploy the agent and broker changes
+together; the capture response now requires an `X-Capture-Id` header and a
+receipt acknowledgement.
+
+Start Azurite locally, then run the broker and agent with your existing local
+configuration (`SUPPORT_LOCAL=1`). Azurite must provide Blobs on port 10000 and
+Tables on port 10002. With Node 26, the currently installed Azurite may require
+a compatible Node runtime; this command leaves the global Node installation
+unchanged:
+
+```sh
+npm exec --yes --package=node@22 -- azurite --skipApiVersionCheck --disableTelemetry --location .azure/azurite
+```
+
+Non-secret defaults live in the broker's `appsettings.json`:
+`Storage:DevelopmentConnectionString=UseDevelopmentStorage=true`,
+`Screenshots:ContainerName=support-screenshots`, five-minute retention, and a
+one-minute cleanup sweep. Override nested settings with standard `__` environment
+variables. Expired images cannot be read, even before a sweep deletes them.
+If immediate deletion fails or a process crashes, blob metadata carries its
+expiry so a subsequent sweep can remove it. Physical deletion can be delayed
+by storage outages; expiry is not a storage-service deletion guarantee.
+
+To try it, start sharing and request `/analyze` in Teams as before. Image blobs
+may be visible only briefly before the agent acknowledges them. Open the
+container in Azure Storage Explorer, or run the integration tests to observe
+the persisted-before-acknowledgement state deterministically:
+
+```sh
+SUPPORT_TEST_BLOB_CONNECTION_STRING='UseDevelopmentStorage=true' \
+  dotnet test tests/SupportWeb.Tests/SupportWeb.Tests.csproj /bl:{}
+```
+
+These tests create and delete their own private containers; without the
+connection-string variable they are explicitly skipped. Unit tests still run.
+This increment remains **single-broker only**: shared capture coordination and
+Magentic are subsequent increments in [the implementation plan](docs/plan.md).
+The local Playground transport above exercises the same sharing flow with a
+simulated identity. Ngrok can expose the authenticated bot for real Teams
+testing; outside localhost, the companion needs an HTTPS origin for screen
+capture and its secure cookie.
+
+Cloud deployment additionally requires `Screenshots__ServiceUri` pointing to
+a dedicated ephemeral Blob account, a precreated private container, and
+managed-identity Blob data access. Disable soft delete, versioning, snapshots,
+and backups for that dedicated image account if deleted copies must not be
+retained. Cloud infrastructure for this increment has not been provisioned.
 
 For local Teams registration and packaging, start public HTTPS tunnels for ports
 3000 and 8088, then use:

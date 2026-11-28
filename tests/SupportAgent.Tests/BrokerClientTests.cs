@@ -2,12 +2,111 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Azure.Core;
+using SkiaSharp;
 using TeamsSupport.Agent;
 
 namespace SupportAgent.Tests;
 
 public sealed class BrokerClientTests
 {
+    [Fact]
+    public async Task CaptureAcknowledgesOnlyAfterReceivingAndValidatingTheImage()
+    {
+        var bytes = Png();
+        var captureId = Guid.NewGuid().ToString();
+        var requests = new List<string>();
+        using var http = new HttpClient(new CaptureHandler(request =>
+        {
+            requests.Add(request.RequestUri!.AbsolutePath);
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Equal("test-token", request.Headers.Authorization?.Parameter);
+            if (requests.Count == 1)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(bytes),
+                };
+                response.Content.Headers.ContentType = new("image/png");
+                response.Headers.Add("X-Capture-Id", captureId);
+                return response;
+            }
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }));
+
+        var image = await CreateClient(http).CaptureAsync("session", "command");
+
+        Assert.Equal(bytes, image.Bytes);
+        Assert.Equal("image/png", image.ContentType);
+        Assert.Equal(
+        [
+            "/internal/sessions/session/capture",
+            $"/internal/sessions/session/commands/command/captures/{captureId}/ack",
+        ], requests);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task InvalidCaptureResponsesAreNotAcknowledged(bool identifyCapture, bool corruptImage)
+    {
+        var requests = 0;
+        using var http = new HttpClient(new CaptureHandler(_ =>
+        {
+            requests++;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(corruptImage ? [1, 2, 3] : Png()),
+            };
+            response.Content.Headers.ContentType = new("image/png");
+            if (identifyCapture) response.Headers.Add("X-Capture-Id", Guid.NewGuid().ToString());
+            return response;
+        }));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            CreateClient(http).CaptureAsync("session", "command"));
+
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task FailedAcknowledgementDoesNotReturnAnImageForModelProcessing()
+    {
+        var requests = 0;
+        using var http = new HttpClient(new CaptureHandler(_ =>
+        {
+            if (++requests > 1) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Png()),
+            };
+            response.Content.Headers.ContentType = new("image/png");
+            response.Headers.Add("X-Capture-Id", Guid.NewGuid().ToString());
+            return response;
+        }));
+
+        var error = await Assert.ThrowsAsync<BrokerException>(() =>
+            CreateClient(http).CaptureAsync("session", "command"));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+        Assert.Equal(2, requests);
+    }
+
+    private static byte[] Png()
+    {
+        using var bitmap = new SKBitmap(4, 4);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private sealed class CaptureHandler(
+        Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+
     [Fact]
     public async Task NoContentWithoutContentLengthDoesNotParseJson()
     {

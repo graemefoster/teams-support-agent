@@ -9,13 +9,14 @@ namespace TeamsSupport.Web;
 public sealed class Broker(
     ISessionStore store,
     string tenantId,
+    IScreenshotStore screenshots,
     TimeSpan? captureTimeout = null)
 {
     private sealed record CaptureWaiter(
         string SessionId,
         string CommandId,
         int Generation,
-        TaskCompletionSource<Frame> Completion,
+        TaskCompletionSource<ScreenshotAddress> Completion,
         CancellationTokenSource Timeout);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -204,6 +205,11 @@ public sealed class Broker(
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Sharing stopped. Capture canceled."));
+            if (!sharing)
+            {
+                await screenshots.DeleteSessionAsync(
+                    owner with { SessionId = session.Id }, cancellationToken);
+            }
             return PublicSession(session);
         }, cancellationToken);
 
@@ -251,12 +257,15 @@ public sealed class Broker(
             ValidateRunning(value.Session, command);
             command.Status = "done";
             AddEvent(value.Session, "assistant", text, "agent");
+            TrimSession(value.Session, 1024);
             SessionStore.AssertSize(value.Session, 1024);
             var waiter = RemovePendingWaiter(value.Session);
             await store.SaveAsync(value, cancellationToken);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Command completed."));
+            await screenshots.DeleteSessionAsync(
+                new Owner(value.Session.TenantId, value.Session.UserId, id), cancellationToken);
         }, cancellationToken);
 
     public async Task FailAsync(
@@ -274,11 +283,14 @@ public sealed class Broker(
             }
             command.Status = "failed";
             AddEvent(value.Session, "system", message, "agent");
+            TrimSession(value.Session, 1024);
             var waiter = RemovePendingWaiter(value.Session);
             await store.SaveAsync(value, cancellationToken);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Command failed."));
+            await screenshots.DeleteSessionAsync(
+                new Owner(value.Session.TenantId, value.Session.UserId, id), cancellationToken);
         }, cancellationToken);
 
     public async Task DeliveryAsync(
@@ -404,11 +416,16 @@ public sealed class Broker(
                 }
                 ValidateRunning(session,
                     FindCommand(session, waiter.CommandId));
+                var address = new ScreenshotAddress(
+                    owner with { SessionId = session.Id },
+                    waiter.CommandId, generation, captureId);
+                await screenshots.SaveAsync(
+                    address, new Frame(bytes, contentType), cancellationToken);
                 session.PendingCapture = null;
                 await store.SaveAsync(value, cancellationToken);
                 _waiters.Remove(captureId);
                 waiter.Timeout.Cancel();
-                waiter.Completion.TrySetResult(new Frame(bytes, contentType));
+                waiter.Completion.TrySetResult(address);
             }, cancellationToken);
         }
         finally
@@ -427,6 +444,8 @@ public sealed class Broker(
             var waiter = RemovePendingWaiter(value.Session);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(ApiException.Missing());
+            await screenshots.DeleteSessionAsync(
+                owner with { SessionId = value.Session.Id }, cancellationToken);
         }, cancellationToken);
 
     public async Task RecoverAsync(CancellationToken cancellationToken = default) =>
@@ -469,7 +488,7 @@ public sealed class Broker(
             }
         }, cancellationToken);
 
-    public async Task<Frame> CaptureAsync(
+    public async Task<CapturedFrame> CaptureAsync(
         string id, string commandId, CancellationToken cancellationToken = default)
     {
         var completion = await LockedAsync(async () =>
@@ -496,7 +515,7 @@ public sealed class Broker(
             session.PendingCapture =
                 new PendingCapture(captureId, session.Generation, commandId);
             await store.SaveAsync(value, cancellationToken);
-            var source = new TaskCompletionSource<Frame>(
+            var source = new TaskCompletionSource<ScreenshotAddress>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var timeout = new CancellationTokenSource();
             _waiters[captureId] = new CaptureWaiter(
@@ -505,7 +524,29 @@ public sealed class Broker(
             return source.Task;
         }, cancellationToken);
 
-        return await completion.WaitAsync(cancellationToken);
+        var address = await completion.WaitAsync(cancellationToken);
+        var frame = await screenshots.ReadAsync(address, cancellationToken);
+        await LockedAsync(async () =>
+        {
+            var current = (await LoadAsync(id, cancellationToken)).Session;
+            ValidateRunning(current, FindCommand(current, commandId));
+        }, cancellationToken);
+        return new CapturedFrame(address.CaptureId, frame.Bytes, frame.Type);
+    }
+
+    public async Task AcknowledgeCaptureAsync(
+        string id, string commandId, string captureId,
+        CancellationToken cancellationToken = default)
+    {
+        var address = await LockedAsync(async () =>
+        {
+            var session = (await LoadAsync(id, cancellationToken)).Session;
+            var command = FindCommand(session, commandId);
+            return new ScreenshotAddress(
+                new Owner(session.TenantId, session.UserId, session.Id),
+                commandId, command.Generation, captureId);
+        }, cancellationToken);
+        await screenshots.DeleteAsync(address, cancellationToken);
     }
 
     private async Task ExpireCaptureAsync(string captureId, CancellationToken cancellationToken)
@@ -594,8 +635,67 @@ public sealed class Broker(
         };
         session.Commands.Add(command);
         AddEvent(session, "user", text, "teams");
+        TrimSession(session, 12 * 1024);
         SessionStore.AssertSize(session, 12 * 1024);
         return command;
+    }
+
+    private static void TrimSession(SupportSession session, int reserve)
+    {
+        const int maxEvents = 20;
+        const int maxTerminalCommands = 10;
+
+        if (session.Events.Count > maxEvents)
+        {
+            session.Events.RemoveRange(0, session.Events.Count - maxEvents);
+        }
+
+        TrimTerminalCommands(session, maxTerminalCommands);
+
+        while (EstimatedSessionBytes(session) + reserve > SessionStore.MaxSessionBytes)
+        {
+            var trimmed = false;
+            if (session.Events.Count > 2)
+            {
+                session.Events.RemoveAt(0);
+                trimmed = true;
+            }
+            var oldestTerminalIndex = session.Commands.FindIndex(
+                c => c.Status is not ("queued" or "running"));
+            if (oldestTerminalIndex >= 0)
+            {
+                session.Commands.RemoveAt(oldestTerminalIndex);
+                trimmed = true;
+            }
+            if (!trimmed)
+            {
+                break;
+            }
+        }
+    }
+
+    private static void TrimTerminalCommands(SupportSession session, int maxTerminalCommands)
+    {
+        var terminalCount = session.Commands.Count(c => c.Status is not ("queued" or "running"));
+        var toRemove = terminalCount - maxTerminalCommands;
+        for (var i = 0; i < session.Commands.Count && toRemove > 0;)
+        {
+            if (session.Commands[i].Status is not ("queued" or "running"))
+            {
+                session.Commands.RemoveAt(i);
+                toRemove--;
+            }
+            else
+            {
+                i++;
+            }
+        }
+    }
+
+    private static int EstimatedSessionBytes(SupportSession session)
+    {
+        var json = JsonSerializer.Serialize(session, JsonDefaults.Options);
+        return Math.Max(Encoding.UTF8.GetByteCount(json), json.Length * 2);
     }
 
     private static object CommandDetails(SupportSession session, Command command) =>

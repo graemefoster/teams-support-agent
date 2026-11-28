@@ -9,7 +9,8 @@ public sealed record AgentSettings(
     Uri PublicUrl,
     bool Local,
     string? LocalServiceToken,
-    string BotClientId)
+    string BotClientId,
+    Uri? ScreenSpecialistUrl = null)
 {
     public static AgentSettings Load(IConfiguration configuration)
     {
@@ -35,7 +36,10 @@ public sealed record AgentSettings(
         var broker = new Uri(Required("BROKER_URL").TrimEnd('/'));
         var model = new Uri(Required("MODEL_ENDPOINT").TrimEnd('/') + "/");
         var publicUrl = new Uri(Required("PUBLIC_URL").TrimEnd('/'));
-        if (model.Scheme != Uri.UriSchemeHttps || publicUrl.Scheme != Uri.UriSchemeHttps)
+        var localPlayground = local && configuration.GetValue<bool>("Playground:Enabled");
+        if (model.Scheme != Uri.UriSchemeHttps ||
+            publicUrl.Scheme != Uri.UriSchemeHttps &&
+            !(localPlayground && publicUrl.Scheme == Uri.UriSchemeHttp && publicUrl.IsLoopback))
         {
             throw new InvalidOperationException("Service URLs must use HTTPS.");
         }
@@ -45,8 +49,9 @@ public sealed record AgentSettings(
         }
         if (local)
         {
-            if (broker.Scheme != Uri.UriSchemeHttp ||
-                broker.Host is not ("localhost" or "127.0.0.1" or "::1"))
+            var isLoopbackHttp = broker.Scheme == Uri.UriSchemeHttp &&
+                broker.Host is ("localhost" or "127.0.0.1" or "::1");
+            if (!isLoopbackHttp && !(localPlayground && broker.Scheme == Uri.UriSchemeHttps))
             {
                 throw new InvalidOperationException(
                     "Local broker must use loopback HTTP.");
@@ -72,6 +77,40 @@ public sealed record AgentSettings(
         {
             _ = Required($"{connection}:{(authType == "WorkloadIdentity" ? "FederatedTokenFile" : "ClientSecret")}");
         }
+
+        Uri? screenSpecialistUrl = null;
+        var rawSpecialistUrl = configuration["SCREEN_SPECIALIST_URL"]?.Trim();
+        if (!string.IsNullOrEmpty(rawSpecialistUrl))
+        {
+            var parsedSpecialist = new Uri(rawSpecialistUrl);
+            screenSpecialistUrl = parsedSpecialist.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
+                ? parsedSpecialist
+                : new Uri(rawSpecialistUrl.TrimEnd('/') + "/");
+            if (!string.IsNullOrEmpty(screenSpecialistUrl.UserInfo) ||
+                !string.IsNullOrEmpty(screenSpecialistUrl.Fragment))
+            {
+                throw new InvalidOperationException("Invalid SCREEN_SPECIALIST_URL.");
+            }
+            if (local)
+            {
+                if (screenSpecialistUrl.Scheme != Uri.UriSchemeHttp ||
+                    screenSpecialistUrl.Host is not ("localhost" or "127.0.0.1" or "::1"))
+                {
+                    throw new InvalidOperationException(
+                        "Local SCREEN_SPECIALIST_URL must use loopback HTTP.");
+                }
+            }
+            else if (screenSpecialistUrl.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidOperationException(
+                    "SCREEN_SPECIALIST_URL must use HTTPS.");
+            }
+        }
+        else if (local)
+        {
+            screenSpecialistUrl = new Uri("http://127.0.0.1:8089/");
+        }
+
         return new AgentSettings(
             Required("TENANT_ID"),
             Required("API_CLIENT_ID"),
@@ -81,6 +120,7 @@ public sealed record AgentSettings(
             publicUrl,
             local,
             serviceToken,
-            botClientId);
+            botClientId,
+            screenSpecialistUrl);
     }
 }

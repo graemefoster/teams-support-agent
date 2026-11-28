@@ -1,6 +1,35 @@
 export const MAX_FRAME_BYTES = 700 * 1024;
 export const MAX_FRAME_EDGE = 1024;
 
+export class TabCaptureError extends Error {}
+
+export function requireTabCapture(stream: MediaStream): MediaStreamTrack {
+  const track = stream.getVideoTracks()[0];
+  const surface = track?.getSettings().displaySurface;
+  if (surface === "browser") return track;
+  stream.getTracks().forEach(item => item.stop());
+  throw new TabCaptureError(surface === undefined
+    ? "Your browser could not confirm tab-only sharing. Use a current version of Edge or Chrome and choose a browser tab."
+    : "Only browser tabs can be shared. Choose a browser tab, not a window or entire screen.");
+}
+
+export async function requestTabCapture(): Promise<MediaStream> {
+  const options: DisplayMediaStreamOptions & {
+    monitorTypeSurfaces: "exclude";
+    selfBrowserSurface: "exclude";
+    surfaceSwitching: "exclude";
+  } = {
+    video: { displaySurface: "browser" },
+    audio: false,
+    monitorTypeSurfaces: "exclude",
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "exclude",
+  };
+  const stream = await navigator.mediaDevices.getDisplayMedia(options);
+  requireTabCapture(stream);
+  return stream;
+}
+
 export function frameDimensions(width: number, height: number): [number, number] {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error("The shared screen has not produced a valid frame.");
@@ -11,8 +40,8 @@ export function frameDimensions(width: number, height: number): [number, number]
 
 function liveTrack(stream: MediaStream, signal: AbortSignal): MediaStreamTrack {
   signal.throwIfAborted();
-  const track = stream.getVideoTracks()[0];
-  if (!track || track.readyState !== "live" || track.muted) {
+  const track = requireTabCapture(stream);
+  if (track.readyState !== "live" || track.muted) {
     throw new Error("The shared screen is no longer producing frames. Start sharing again.");
   }
   return track;
@@ -147,9 +176,12 @@ export async function captureFrame(
       signal.throwIfAborted();
       const blob = await encodeJpeg(canvas, quality, signal);
       signal.throwIfAborted();
-      if (blob && blob.type === "image/jpeg" && blob.size <= MAX_FRAME_BYTES) return blob;
+      if (blob && blob.type === "image/jpeg" && blob.size <= MAX_FRAME_BYTES) {
+        liveTrack(stream, signal);
+        return blob;
+      }
     }
-    throw new Error("This screen is too large to send safely. Share a smaller window and try again.");
+    throw new Error("This tab is too large to send safely. Resize the browser window and try again.");
   } finally {
     bitmap?.close();
     canvas.width = 0;

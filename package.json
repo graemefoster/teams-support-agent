@@ -9,8 +9,10 @@
   "scripts": {
     "start": "dotnet run --project src/broker/dotnet/SupportWeb.csproj",
     "start:agent": "dotnet run --project src/agent/dotnet/SupportAgent.csproj",
+    "start:playground": "python3 scripts/run-playground.py",
     "build": "dotnet build TeamsSupportAgent.sln",
-    "test": "dotnet test TeamsSupportAgent.sln --no-build && npm run test --workspace src/web",
+    "test": "dotnet test TeamsSupportAgent.sln --no-build && npm run test --workspace src/web && npm run test:playground",
+    "test:playground": "python3 -m unittest discover -s tests -p test_playground_launcher.py && node --test tests/playground-loopback.test.cjs",
     "typecheck": "npm run typecheck --workspace src/web"
   }
 }

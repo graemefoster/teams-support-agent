@@ -1,5 +1,42 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { captureFrame, frameDimensions, MAX_FRAME_BYTES } from "./capture";
+import { captureFrame, frameDimensions, MAX_FRAME_BYTES, requestTabCapture, TabCaptureError } from "./capture";
+
+describe("requestTabCapture", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function selection(displaySurface?: string) {
+    const track = { getSettings: () => ({ displaySurface }), stop: vi.fn() };
+    const extraTrack = { stop: vi.fn() };
+    const stream = {
+      getVideoTracks: () => [track],
+      getTracks: () => [track, extraTrack],
+    } as unknown as MediaStream;
+    const picker = vi.fn().mockResolvedValue(stream);
+    vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia: picker } });
+    return { stream, track, extraTrack, picker };
+  }
+
+  it("opens the tab-preferred picker immediately and accepts a verified browser tab", async () => {
+    const { stream, picker, track } = selection("browser");
+    const pending = requestTabCapture();
+    expect(picker).toHaveBeenCalledExactlyOnceWith({
+      video: { displaySurface: "browser" },
+      audio: false,
+      monitorTypeSurfaces: "exclude",
+      selfBrowserSurface: "exclude",
+      surfaceSwitching: "exclude",
+    });
+    await expect(pending).resolves.toBe(stream);
+    expect(track.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["window", "monitor", undefined])("stops every track and rejects surface %s", async surface => {
+    const { track, extraTrack } = selection(surface);
+    await expect(requestTabCapture()).rejects.toBeInstanceOf(TabCaptureError);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(extraTrack.stop).toHaveBeenCalledOnce();
+  });
+});
 
 describe("frameDimensions", () => {
   it.each([
@@ -23,7 +60,8 @@ describe("captureFrame", () => {
   let canvas: { width: number; height: number; getContext: ReturnType<typeof vi.fn>; toBlob: ReturnType<typeof vi.fn> };
   let video: HTMLVideoElement;
   let stream: MediaStream;
-  let track: { readyState: string; muted: boolean };
+  let track: { readyState: string; muted: boolean; getSettings: () => MediaTrackSettings; stop: ReturnType<typeof vi.fn> };
+  let settings: MediaTrackSettings;
   let controller: AbortController;
   let visibility: string;
 
@@ -31,8 +69,9 @@ describe("captureFrame", () => {
     vi.useFakeTimers();
     controller = new AbortController();
     visibility = "visible";
-    track = { readyState: "live", muted: false };
-    stream = { getVideoTracks: () => [track] } as unknown as MediaStream;
+    settings = { displaySurface: "browser" };
+    track = { readyState: "live", muted: false, getSettings: () => settings, stop: vi.fn() };
+    stream = { getVideoTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
     draw = vi.fn();
     canvas = {
       width: 0, height: 0,
@@ -57,6 +96,38 @@ describe("captureFrame", () => {
     const frame = await pending;
     expect(frame.type).toBe("image/jpeg");
     expect(draw).toHaveBeenCalledExactlyOnceWith(video, 0, 0, 1024, 576);
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+  });
+
+  it.each(["window", "monitor", undefined])("refuses surface %s before drawing or encoding", async surface => {
+    settings.displaySurface = surface;
+    await expect(captureFrame(video, stream, controller.signal)).rejects.toBeInstanceOf(TabCaptureError);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(draw).not.toHaveBeenCalled();
+    expect(canvas.toBlob).not.toHaveBeenCalled();
+  });
+
+  it("rejects a surface change while waiting for the frame", async () => {
+    const pending = captureFrame(video, stream, controller.signal);
+    settings.displaySurface = "window";
+    onFrame();
+    await expect(pending).rejects.toBeInstanceOf(TabCaptureError);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(draw).not.toHaveBeenCalled();
+    expect(canvas.toBlob).not.toHaveBeenCalled();
+  });
+
+  it("discards a frame if the surface changes during encoding", async () => {
+    let encode: BlobCallback = () => undefined;
+    canvas.toBlob.mockImplementation((callback: BlobCallback) => { encode = callback; });
+    const pending = captureFrame(video, stream, controller.signal);
+    onFrame();
+    await Promise.resolve();
+    settings.displaySurface = "monitor";
+    encode(new Blob(["jpeg"], { type: "image/jpeg" }));
+    await expect(pending).rejects.toBeInstanceOf(TabCaptureError);
+    expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
   });

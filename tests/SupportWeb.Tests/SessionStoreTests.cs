@@ -37,7 +37,8 @@ public sealed class SessionStoreTests
     {
         using var handler = new StoredTableHandler(payloadProperty, ownerProperty);
         using var httpClient = new HttpClient(handler);
-        var broker = new Broker(CreateStore(handler, httpClient), handler.Owner.TenantId);
+        var broker = new Broker(CreateStore(handler, httpClient), handler.Owner.TenantId,
+            new MemoryScreenshotStore());
 
         await broker.RecoverAsync();
 

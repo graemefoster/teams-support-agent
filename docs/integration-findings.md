@@ -5,6 +5,23 @@ Record observations separately from explanations or unverified expectations.
 Do not include credentials, pairing codes, screenshots, raw Activities, or private
 conversation/user identifiers.
 
+## November 27, 2026: Foundry hosted agents, AI Gateway MCP, Agent 365 telemetry, and session growth
+
+- **Foundry Responses hosting (`Microsoft.Agents.AI.Foundry.Hosting` + `Azure.AI.AgentServer.Core`)**:
+  - `AddFoundryResponses()` must be called on `WebApplicationBuilder` (`builder.AddFoundryResponses()`), not `builder.Services.AddFoundryResponses()`, so response-storage and task-storage bind the same configuration section.
+  - Hosted Responses protocol version must be `2.0.0` in `azure.yaml`.
+  - Foundry's Responses gateway strips custom `X-Support-*` HTTP headers; pass capture authorization (`support_session_id`, `support_command_id`, `support_capture_authorized`) in the standard OpenAI Responses `metadata` object instead.
+  - Using `WebApplication.CreateBuilder(args)` + `AddAgentServerCore()` (Tier 3 standalone) skips `AddAgentHostTelemetry()` and leaves the container with no OpenTelemetry `TracerProvider` (`ActivitySource.StartActivity(...)` returns `null`, zero spans exported to Agent 365). Switching to `AgentHost.CreateBuilder(args)` + `.ConfigureTracing(...)` enables `Microsoft.OpenTelemetry` in Agent 365-only mode and exports OTLP traces to `agent365.svc.cloud.microsoft` with HTTP 200.
+- **Agent 365 tool map & AI Gateway MCP visibility**:
+  - On the Foundry account, `a365LoggingEnabled` and `a365Status` are only exposed on newer ARM API versions (e.g., `2026-11-15-preview`).
+  - Connecting AI Gateway to Agent 365 assigns `A365 Gateway Policy Operator` on the gateway; switching the MCP server from dynamic to **static** tool discovery allows Agent 365 to see the server without live `tools/list` probing.
+  - Deterministic C# calls made *before* the LLM runs (such as pre-LLM `capture_shared_screen` MCP calls) do not emit `execute_tool` spans automatically via `FunctionInvokingChatClient`; emitting explicit `execute_tool` spans on `Experimental.Microsoft.Extensions.AI` surfaces them on the Agent Map.
+  - Agent 365 groups tool nodes by `gen_ai.tool.server.name` (alongside `gen_ai.tool.name`, `gen_ai.tool.type`, `server.address`, `url.full`); omitting `gen_ai.tool.server.name` causes calls to render as **"Unknown tool"**.
+  - `teams-support-agent` (hosted on `Microsoft.Agents.Hosting.AspNetCore`) does not automatically export to Agent 365 without adding `Microsoft.OpenTelemetry`.
+- **Latency, Teams retries, and long-lived sessions**:
+  - Running Magentic planning on `/analyze` added ~14s of LLM latency before calling the screen specialist, pushing total cold-start latency past Teams' retry threshold (~23s) and causing duplicate-activity `409 Conflict` errors. Bypassing Magentic on `/analyze`, deduplicating `activity.Id`, and reusing a singleton `McpClient` eliminated both the planning delay and repeated 4-request MCP handshakes.
+  - Long-lived Teams chats hit the broker's 40 KB Azure Table Storage entity cap (`413 session_full`) because `Events` and completed `Commands` grew unbounded and real users rarely click **End Session**. The broker now trims `Events` and terminal `Commands` automatically before enforcing `MaxSessionBytes`.
+
 ## November 26, 2026: back-channel-only screenshots
 
 - Screenshot posting into Teams, the Graph posted-frame cache, and inbound

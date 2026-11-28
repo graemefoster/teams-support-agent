@@ -175,7 +175,7 @@ it("renders the Teams tab as a launcher and transcript without capture controls"
   expect(html).toContain("This tab stays connected to your Teams identity.");
   expect(html).toContain('aria-label="Support conversation"');
   expect(html).not.toContain("Start sharing");
-  expect(html).not.toContain('aria-label="Local preview of your shared screen"');
+  expect(html).not.toContain('aria-label="Local preview of your shared browser tab"');
 });
 
 it.each([true, false])("ignores legacy screenshot-post requests (embedded=%s)", async embedded => {

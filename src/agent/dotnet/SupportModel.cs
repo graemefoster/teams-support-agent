@@ -116,7 +116,13 @@ public sealed class SupportModel(
 
     public static string ImageDataUrl(byte[] data, string contentType)
     {
-        if (data.Length > 4 * 1024 * 1024 ||
+        ValidateImage(data, contentType);
+        return $"data:{contentType};base64,{Convert.ToBase64String(data)}";
+    }
+
+    public static void ValidateImage(byte[] data, string contentType)
+    {
+        if (data.Length is 0 or > 4 * 1024 * 1024 ||
             contentType is not ("image/jpeg" or "image/png"))
         {
             throw new InvalidDataException(
@@ -134,7 +140,6 @@ public sealed class SupportModel(
             throw new InvalidDataException(
                 "Invalid screenshot dimensions or content.");
         }
-        return $"data:{contentType};base64,{Convert.ToBase64String(data)}";
     }
 
     private static string ExtractOutputText(JsonElement payload)

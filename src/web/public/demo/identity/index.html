@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Contoso Identity Portal — Account &amp; Access</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <div>
+          <div class="brand-title">Contoso Identity Portal</div>
+          <div class="brand-sub">Workforce Access &amp; Security · Build 2026.11.4</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="overall-badge" class="badge badge-error">Access Restricted</span>
+        <button id="reset-demo-btn" type="button" class="btn btn-ghost">Reset Demo Scenario</button>
+      </div>
+    </header>
+
+    <div class="shell">
+      <aside class="sidebar" aria-label="Portal navigation">
+        <nav class="nav">
+          <button type="button" class="nav-item active" data-tab="overview">Overview</button>
+          <button type="button" class="nav-item" data-tab="mfa">Sign-in &amp; MFA</button>
+          <button type="button" class="nav-item" data-tab="apps">App Access</button>
+          <button type="button" class="nav-item" data-tab="compliance">Conditional Access</button>
+        </nav>
+
+        <section class="profile-card" aria-label="Signed-in user profile">
+          <div class="profile-heading">Signed-in Account</div>
+          <div class="profile-name">Alex Rivera</div>
+          <dl class="kv">
+            <div><dt>Email</dt><dd>alex.rivera@contoso-demo.example</dd></div>
+            <div><dt>Employee ID</dt><dd>EMP-482910</dd></div>
+            <div><dt>Mobile</dt><dd>+1 (555) 014-8923</dd></div>
+            <div><dt>Last Sign-in IP</dt><dd>198.51.100.42</dd></div>
+            <div><dt>Session Token</dt><dd class="mono">tok_demo_9918273645</dd></div>
+          </dl>
+        </section>
+      </aside>
+
+      <main class="content">
+        <div id="status-banner" class="banner banner-error" role="status">
+          <div class="banner-title" id="banner-title">ERR_MFA_POLICY_STALE — Finance &amp; VPN access blocked</div>
+          <div class="banner-body" id="banner-body">
+            Your Authenticator registration is out of sync and Legacy SMS Fallback is still enabled.
+            Complete remediation across Sign-in &amp; MFA, App Access, and Conditional Access.
+          </div>
+        </div>
+
+        <section id="tab-overview" class="panel active">
+          <h1>Account Access Summary</h1>
+          <p class="lead">Review current identity health, MFA registration, and application access tokens.</p>
+
+          <div class="cards">
+            <article class="card">
+              <div class="card-label">MFA Policy Status</div>
+              <div id="ov-mfa-status" class="card-value state-error">Out of Sync · SMS Fallback On</div>
+              <div class="card-meta">Policy: POL-MFA-2026</div>
+            </article>
+            <article class="card">
+              <div class="card-label">Contoso Finance Portal</div>
+              <div id="ov-app-status" class="card-value state-error">Blocked — Policy Drift</div>
+              <div class="card-meta">App ID: fin-portal-prod</div>
+            </article>
+            <article class="card">
+              <div class="card-label">Device Compliance</div>
+              <div id="ov-comp-status" class="card-value state-warn">Pending Re-verification</div>
+              <div class="card-meta">Device: CORP-LAPTOP-09</div>
+            </article>
+          </div>
+
+          <section class="diagnostics-box">
+            <h2>Latest Diagnostic Event</h2>
+            <dl class="diag-grid">
+              <div><dt>Error Code</dt><dd id="diag-code" class="mono">ERR_MFA_POLICY_STALE</dd></div>
+              <div><dt>Correlation ID</dt><dd class="mono">cid-8841-contoso-demo</dd></div>
+              <div><dt>Affected Service</dt><dd>Contoso Finance Portal</dd></div>
+              <div><dt>Policy Revision</dt><dd>2026.11.4</dd></div>
+            </dl>
+          </section>
+        </section>
+
+        <section id="tab-mfa" class="panel">
+          <h1>Sign-in &amp; Multi-Factor Authentication</h1>
+          <p class="lead">Manage authentication methods required by policy POL-MFA-2026.</p>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Allow Legacy SMS Fallback</div>
+              <div class="setting-desc">
+                SMS codes to +1 (555) 014-8923 are deprecated under POL-MFA-2026 and must be disabled.
+              </div>
+            </div>
+            <label class="toggle">
+              <input id="sms-fallback-toggle" type="checkbox" checked />
+              <span id="sms-fallback-label">Enabled</span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Microsoft Authenticator App</div>
+              <div id="auth-sync-desc" class="setting-desc">
+                Current state: <strong class="state-error">Out of Sync</strong> (last synced 42 days ago).
+              </div>
+            </div>
+            <button id="resync-auth-btn" type="button" class="btn btn-primary">
+              Re-sync Authenticator App
+            </button>
+          </div>
+
+          <div id="mfa-feedback" class="inline-feedback" aria-live="polite"></div>
+        </section>
+
+        <section id="tab-apps" class="panel">
+          <h1>Assigned Application Access</h1>
+          <p class="lead">Applications assigned to your account and their current access token health.</p>
+
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Application</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Contoso Finance Portal</strong><div class="sub">fin-portal-prod</div></td>
+                <td>Expense Approver</td>
+                <td id="finance-app-status" class="state-error">Blocked — Policy Drift</td>
+                <td>
+                  <button id="refresh-token-btn" type="button" class="btn btn-primary">
+                    Refresh Access Token
+                  </button>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Contoso HR Directory</strong><div class="sub">hr-dir-prod</div></td>
+                <td>Employee</td>
+                <td class="state-ok">Active</td>
+                <td><span class="muted">No action needed</span></td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div id="apps-feedback" class="inline-feedback" aria-live="polite"></div>
+        </section>
+
+        <section id="tab-compliance" class="panel">
+          <h1>Conditional Access &amp; Device Compliance</h1>
+          <p class="lead">Verify device posture after updating MFA and refreshing application tokens.</p>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Device: CORP-LAPTOP-09</div>
+              <div id="compliance-desc" class="setting-desc">
+                Compliance state: <strong class="state-warn">Pending Re-verification</strong>
+              </div>
+            </div>
+            <button id="reverify-device-btn" type="button" class="btn btn-primary">
+              Re-verify Device Compliance
+            </button>
+          </div>
+
+          <div id="compliance-feedback" class="inline-feedback" aria-live="polite"></div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="footer">
+      Synthetic local demo application for Teams Support Agent testing. All profile details shown are fictional.
+    </footer>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

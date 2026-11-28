@@ -33,8 +33,37 @@ services:
       PUBLIC_URL: ${PUBLIC_URL}
       MODEL_ENDPOINT: ${MODEL_ENDPOINT}
       MODEL_DEPLOYMENT: gpt-5.4
+      SCREEN_SPECIALIST_URL: ${SCREEN_SPECIALIST_URL}
       Connections__ServiceConnection__Settings__ClientId: ${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_CLIENT_ID}
       Connections__ServiceConnection__Settings__AuthorityEndpoint: https://login.microsoftonline.com/${AZURE_TENANT_ID}
+      ASPNETCORE_URLS: http://0.0.0.0:8088
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+  screen-specialist:
+    host: azure.ai.agent
+    project: src/screen-agent/dotnet
+    language: csharp
+    uses:
+      - ai-project
+    kind: hosted
+    name: teams-support-screen-specialist
+    displayName: Teams Support Screen Specialist
+    description: Captures authorized screenshots via AI Gateway MCP and analyzes them with vision models.
+    codeConfiguration:
+      runtime: dotnet_10
+      entryPoint: ScreenSpecialist.dll
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      TENANT_ID: ${AZURE_TENANT_ID}
+      API_CLIENT_ID: ${API_CLIENT_ID}
+      BROKER_URL: ${BROKER_URL}
+      MCP_ENDPOINT: ${MCP_ENDPOINT}
+      MODEL_ENDPOINT: ${MODEL_ENDPOINT}
+      MODEL_DEPLOYMENT: gpt-5.4
       ASPNETCORE_URLS: http://0.0.0.0:8088
     container:
       resources:

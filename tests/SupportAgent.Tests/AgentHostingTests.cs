@@ -11,6 +11,7 @@ using TeamsSupport.Agent;
 
 namespace SupportAgent.Tests;
 
+[Collection("Agent hosting environment")]
 public sealed class AgentHostingTests : IDisposable
 {
     private readonly Dictionary<string, string?> _originalEnvironment = [];
