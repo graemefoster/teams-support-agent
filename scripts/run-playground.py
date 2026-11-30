@@ -190,7 +190,8 @@ def main():
             wait_ready(broker, "http://localhost:3000/healthz", log)
         screen_sessions = logs / "screen-sessions"
         screen_sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
-        screen_env = {"URLS": "http://127.0.0.1:8089"}
+        # The Foundry AgentServer host binds to PORT and overrides URLS.
+        screen_env = {"URLS": "http://127.0.0.1:8089", "PORT": "8089"}
         if args.mcp_endpoint:
             screen_env["MCP_ENDPOINT"] = args.mcp_endpoint
         if args.mcp_scope:
