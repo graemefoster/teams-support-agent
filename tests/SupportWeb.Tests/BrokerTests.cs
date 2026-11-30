@@ -48,6 +48,20 @@ public sealed class BrokerTests
     }
 
     [Fact]
+    public async Task LocalRedeemCanIgnoreSyntheticPlaygroundOwner()
+    {
+        var store = new MemorySessionStore();
+        var broker = new Broker(store, _tenantId, new MemoryScreenshotStore());
+        var binding = await BindAsync(broker);
+
+        var redeemed = await broker.RedeemAsync(
+            Property(binding, "pairingCode"), null);
+
+        Assert.Equal(_userId, redeemed.Owner.UserId);
+        Assert.Equal(Property(binding, "sessionId"), redeemed.Owner.SessionId);
+    }
+
+    [Fact]
     public async Task DuplicateTeamsActivityCreatesOneCommand()
     {
         var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
@@ -108,7 +122,8 @@ public sealed class BrokerTests
         {
             session = JsonSerializer.SerializeToElement(
                 await broker.SessionAsync(owner), JsonDefaults.Options);
-            if (session.TryGetProperty("pendingCapture", out _))
+            if (session.TryGetProperty("pendingCapture", out var value) &&
+                value.ValueKind == JsonValueKind.Object)
             {
                 break;
             }
@@ -116,16 +131,24 @@ public sealed class BrokerTests
         }
         var pending = session.GetProperty("pendingCapture");
         var image = Png();
+        var id = pending.GetProperty("id").GetString()!;
+        var generation = pending.GetProperty("generation").GetInt32();
+        Assert.True(pending.GetProperty("pageTextAllowed").GetBoolean());
+        await Assert.ThrowsAsync<ApiException>(() =>
+            broker.UploadAsync(owner with { UserId = Guid.NewGuid().ToString() },
+                id, generation, image, "image/png", pageText: "A heading"));
+        await Assert.ThrowsAsync<ApiException>(() =>
+            broker.UploadAsync(owner, id, generation + 1, image, "image/png", pageText: "A heading"));
+        await Assert.ThrowsAsync<ApiException>(() =>
+            broker.UploadAsync(owner, id, generation, image, "image/png", pageText: "A heading", overview: [1, 2, 3]));
         await broker.UploadAsync(
-            owner,
-            pending.GetProperty("id").GetString()!,
-            pending.GetProperty("generation").GetInt32(),
-            image,
-            "image/png");
+            owner, id, generation, image, "image/png", pageText: "A visible page heading", overview: image);
 
         var frame = await captureTask;
         Assert.Equal("image/png", frame.Type);
         Assert.Equal(image, frame.Bytes);
+        Assert.Equal("A visible page heading", frame.PageText);
+        Assert.Equal(image, frame.Overview);
         Assert.Equal(pending.GetProperty("id").GetString(), frame.CaptureId);
         Assert.Single(screenshots.Frames);
         await broker.AcknowledgeCaptureAsync(
@@ -158,6 +181,16 @@ public sealed class BrokerTests
         Assert.Contains(
             history.EnumerateArray(),
             e => e.GetProperty("text").GetString() == "help final");
+    }
+
+    [Fact]
+    public async Task PageTextIsBoundedBeforeCaptureCompletes()
+    {
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
+        await Assert.ThrowsAsync<ApiException>(() =>
+            broker.UploadAsync(new Owner(_tenantId, _userId),
+                Guid.NewGuid().ToString(), 1, Png(), "image/png",
+                pageText: new string('x', 20001)));
     }
 
     private Task<object> BindAsync(

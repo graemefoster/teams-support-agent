@@ -141,6 +141,35 @@ public sealed class BrokerClientTests
             CreateClient(http).PostAsync("/claim", new { }));
     }
 
+    [Fact]
+    public async Task CapturedPageCarriesTextAndImage()
+    {
+        using var content = new StringContent(
+            """{"image":"aGVsbG8=","contentType":"image/png","pageText":"Visible content","overview":"d29ybGQ="}""",
+            Encoding.UTF8, "application/json");
+        using var http = new HttpClient(new ResponseHandler(HttpStatusCode.OK, content));
+
+        var result = await CreateClient(http).CaptureAsync("/capture", new { });
+
+        Assert.Equal("hello", Encoding.UTF8.GetString(result.Bytes));
+        Assert.Equal("image/png", result.ContentType);
+        Assert.Equal("Visible content", result.PageText);
+        Assert.Equal("world", Encoding.UTF8.GetString(result.Overview!));
+    }
+
+    [Fact]
+    public async Task ExistingBinaryCapturesRemainSupported()
+    {
+        using var content = new ByteArrayContent([1, 2, 3]);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+        using var http = new HttpClient(new ResponseHandler(HttpStatusCode.OK, content));
+
+        var result = await CreateClient(http).CaptureAsync("/capture", new { });
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, result.Bytes);
+        Assert.Null(result.PageText);
+    }
+
     private static BrokerClient CreateClient(HttpClient http) => new(
         http,
         new AgentSettings(

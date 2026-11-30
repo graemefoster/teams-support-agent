@@ -34,7 +34,8 @@ public sealed class Broker(
         busy = session.Commands.Any(command => command.Status is "queued" or "running"),
         pendingCapture = session.PendingCapture is null
             ? null
-            : new { session.PendingCapture.Id, session.PendingCapture.Generation },
+            : new { session.PendingCapture.Id, session.PendingCapture.Generation,
+                pageTextAllowed = session.PendingCapture.CommandId is not null },
     };
 
     public async Task<object> SessionAsync(Owner owner, CancellationToken cancellationToken = default) =>
@@ -58,7 +59,8 @@ public sealed class Broker(
                 busy = session.Commands.Any(command => command.Status is "queued" or "running"),
                 pendingCapture = session.PendingCapture is null
                     ? null
-                    : new { session.PendingCapture.Id, session.PendingCapture.Generation },
+                    : new { session.PendingCapture.Id, session.PendingCapture.Generation,
+                        pageTextAllowed = session.PendingCapture.CommandId is not null },
                 session.TenantId,
                 session.UserId,
                 session.ConversationReference,
@@ -146,13 +148,13 @@ public sealed class Broker(
             cancellationToken);
 
     public async Task<(Owner Owner, object Session)> RedeemAsync(
-        string code, CancellationToken cancellationToken = default) =>
+        string code, Owner? owner, CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
         {
-            var value = await RedeemPairAsync(code, null, cancellationToken);
-            var owner = new Owner(
+            var value = await RedeemPairAsync(code, owner, cancellationToken);
+            var boundOwner = new Owner(
                 value.Session.TenantId, value.Session.UserId, value.Session.Id);
-            return (owner, PublicSession(value.Session));
+            return (boundOwner, PublicSession(value.Session));
         }, cancellationToken);
 
     public async Task<object> HandoffAsync(
@@ -338,8 +340,14 @@ public sealed class Broker(
         int generation,
         byte[] bytes,
         string contentType,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? pageText = null,
+        byte[]? overview = null)
     {
+        if (pageText is { Length: > 20000 })
+        {
+            throw ApiException.Invalid("Page text must be at most 20,000 characters.");
+        }
         if (bytes.Length is 0 or > 4 * 1024 * 1024)
         {
             throw new ApiException(413, "image_too_large",
@@ -348,6 +356,10 @@ public sealed class Broker(
         if (contentType is not ("image/jpeg" or "image/png"))
         {
             throw ApiException.Invalid("Only JPEG and PNG frames are accepted.");
+        }
+        if (overview is not null && (pageText is null || overview.Length is 0 or > 4 * 1024 * 1024))
+        {
+            throw ApiException.Invalid("An overview requires a bounded page analysis.");
         }
 
         await LockedAsync(async () =>
@@ -366,6 +378,11 @@ public sealed class Broker(
                 throw ApiException.Conflict(
                     "Capture generation is no longer valid.");
             }
+            if (pageText is not null && waiter.CommandId is null)
+            {
+                throw ApiException.Invalid(
+                    "Page text requires an explicit analysis request.");
+            }
             if (_uploading.Contains(captureId) || _uploading.Count >= 8)
             {
                 throw new ApiException(429, "capture_busy",
@@ -376,25 +393,28 @@ public sealed class Broker(
 
         try
         {
-            try
+            foreach (var image in overview is null ? new[] { bytes } : new[] { bytes, overview })
             {
-                using var data = SKData.CreateCopy(bytes);
-                using var codec = SKCodec.Create(data);
-                var expected = contentType == "image/png"
-                    ? SKEncodedImageFormat.Png
-                    : SKEncodedImageFormat.Jpeg;
-                if (codec is null ||
-                    Math.Max(codec.Info.Width, codec.Info.Height) > 1920 ||
-                    codec.Info.Width < 1 || codec.Info.Height < 1 ||
-                    codec.EncodedFormat != expected)
+                try
                 {
-                    throw new InvalidDataException();
+                    using var data = SKData.CreateCopy(image);
+                    using var codec = SKCodec.Create(data);
+                    var expected = contentType == "image/png"
+                        ? SKEncodedImageFormat.Png
+                        : SKEncodedImageFormat.Jpeg;
+                    if (codec is null ||
+                        Math.Max(codec.Info.Width, codec.Info.Height) > 1920 ||
+                        codec.Info.Width < 1 || codec.Info.Height < 1 ||
+                        codec.EncodedFormat != expected)
+                    {
+                        throw new InvalidDataException();
+                    }
                 }
-            }
-            catch
-            {
-                throw ApiException.Invalid(
-                    "The frame must be a valid, single JPEG or PNG with longest edge at most 1920 pixels.");
+                catch (Exception error) when (error is InvalidDataException or ArgumentException)
+                {
+                    throw ApiException.Invalid(
+                        "Each frame must be a valid JPEG or PNG with longest edge at most 1920 pixels.");
+                }
             }
 
             await LockedAsync(async () =>
@@ -420,7 +440,7 @@ public sealed class Broker(
                     owner with { SessionId = session.Id },
                     waiter.CommandId, generation, captureId);
                 await screenshots.SaveAsync(
-                    address, new Frame(bytes, contentType), cancellationToken);
+                    address, new Frame(bytes, contentType, pageText, overview), cancellationToken);
                 session.PendingCapture = null;
                 await store.SaveAsync(value, cancellationToken);
                 _waiters.Remove(captureId);
@@ -531,7 +551,8 @@ public sealed class Broker(
             var current = (await LoadAsync(id, cancellationToken)).Session;
             ValidateRunning(current, FindCommand(current, commandId));
         }, cancellationToken);
-        return new CapturedFrame(address.CaptureId, frame.Bytes, frame.Type);
+        return new CapturedFrame(
+            address.CaptureId, frame.Bytes, frame.Type, frame.PageText, frame.Overview);
     }
 
     public async Task AcknowledgeCaptureAsync(

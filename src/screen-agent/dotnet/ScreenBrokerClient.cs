@@ -7,9 +7,12 @@ using SkiaSharp;
 
 namespace TeamsSupport.ScreenSpecialist;
 
+public sealed record ScreenCapture(
+    byte[] Bytes, string ContentType, byte[]? Overview = null, string? PageText = null);
+
 public interface IScreenCaptureClient
 {
-    Task<(byte[] Bytes, string ContentType)> CaptureAsync(
+    Task<ScreenCapture> CaptureAsync(
         string sessionId,
         string commandId,
         CancellationToken cancellationToken = default);
@@ -24,7 +27,7 @@ public sealed class ScreenBrokerClient(
     private McpClient? _cachedMcpClient;
     private DateTimeOffset _cachedTokenExpiresOn = DateTimeOffset.MinValue;
 
-    public async Task<(byte[] Bytes, string ContentType)> CaptureAsync(
+    public async Task<ScreenCapture> CaptureAsync(
         string sessionId,
         string commandId,
         CancellationToken cancellationToken = default)
@@ -53,14 +56,28 @@ public sealed class ScreenBrokerClient(
                 : $"The MCP screen capture tool returned an error: {errorDetail}");
         }
 
-        var image = result.Content.OfType<ImageContentBlock>().FirstOrDefault()
-            ?? throw new InvalidDataException(
-                "The MCP screen capture tool did not return an image content block.");
+        var images = result.Content.OfType<ImageContentBlock>().ToList();
+        if (images.Count is 0 or > 2)
+        {
+            throw new InvalidDataException(
+                "The MCP screen capture tool must return one or two image content blocks.");
+        }
+        var pageText = result.Content.OfType<TextContentBlock>().SingleOrDefault()?.Text;
+        if (pageText is { Length: > 20000 })
+        {
+            throw new InvalidDataException("Captured page text is too large.");
+        }
 
-        var bytes = image.DecodedData.ToArray();
-        var contentType = image.MimeType;
+        var bytes = images[0].DecodedData.ToArray();
+        var contentType = images[0].MimeType;
         ValidateImage(bytes, contentType);
-        return (bytes, contentType);
+        byte[]? overview = null;
+        if (images.Count == 2)
+        {
+            overview = images[1].DecodedData.ToArray();
+            ValidateImage(overview, images[1].MimeType);
+        }
+        return new ScreenCapture(bytes, contentType, overview, pageText);
     }
 
     private static ValueTask<CallToolResult> CallCaptureToolAsync(

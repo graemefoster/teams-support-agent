@@ -25,8 +25,32 @@ public static class SessionStore
         var json = JsonSerializer.Serialize(session, JsonDefaults.Options);
         if (Math.Max(Encoding.UTF8.GetByteCount(json), json.Length * 2) + reserve > MaxSessionBytes)
         {
+            Compact(session);
+            json = JsonSerializer.Serialize(session, JsonDefaults.Options);
+        }
+        if (Math.Max(Encoding.UTF8.GetByteCount(json), json.Length * 2) + reserve > MaxSessionBytes)
+        {
             throw new ApiException(413, "session_full",
                 "This session is full. End Session and start a new session in Teams.");
+        }
+    }
+
+    private static void Compact(SupportSession session)
+    {
+        if (session.Events.Count > 40)
+        {
+            session.Events.RemoveRange(0, session.Events.Count - 40);
+        }
+        if (session.Commands.Count > 40)
+        {
+            session.Commands.RemoveRange(0, session.Commands.Count - 40);
+        }
+        var json = JsonSerializer.Serialize(session, JsonDefaults.Options);
+        while (Math.Max(Encoding.UTF8.GetByteCount(json), json.Length * 2) > 36 * 1024 &&
+               session.Events.Count > 10)
+        {
+            session.Events.RemoveAt(0);
+            json = JsonSerializer.Serialize(session, JsonDefaults.Options);
         }
     }
 

@@ -22,6 +22,7 @@ export interface AuthClient {
   companion: boolean;
   signIn: (redirect?: boolean) => Promise<void>;
   token: () => Promise<string | null>;
+  redeemToken: () => Promise<string | null>;
 }
 
 let initialization: Promise<AuthClient> | undefined;
@@ -35,15 +36,6 @@ export function initializeAuth(teamsToken?: () => Promise<string>, companion = f
 }
 
 async function createAuth(teamsToken?: () => Promise<string>, companion = false): Promise<AuthClient> {
-  if (companion) {
-    return {
-      signedIn: true,
-      redirectError: false,
-      companion: true,
-      async signIn() { throw new SignInRequired(); },
-      async token() { return null; },
-    };
-  }
   const response = await fetch("/api/config", { cache: "no-store" });
   if (!response.ok) throw new Error("Sign-in configuration is unavailable. Reload to try again.");
   const config: unknown = await response.json();
@@ -85,6 +77,16 @@ async function createAuth(teamsToken?: () => Promise<string>, companion = false)
           throw new SignInRequired();
         }
       },
+      async redeemToken() {
+        try {
+          const token = await teamsToken();
+          signedIn = true;
+          return token;
+        } catch {
+          signedIn = false;
+          throw new SignInRequired();
+        }
+      },
     };
   }
   const scopes = [config.scope];
@@ -109,7 +111,7 @@ async function createAuth(teamsToken?: () => Promise<string>, companion = false)
   return {
     get signedIn() { return !!client.getActiveAccount(); },
     redirectError,
-    companion: false,
+    companion,
     async signIn(redirect = false) {
       if (redirect) {
         await client.loginRedirect({ scopes });
@@ -119,6 +121,16 @@ async function createAuth(teamsToken?: () => Promise<string>, companion = false)
       }
     },
     async token() {
+      if (companion) return null;
+      const account = client.getActiveAccount();
+      if (!account) throw new SignInRequired();
+      try {
+        return (await client.acquireTokenSilent({ account, scopes })).accessToken;
+      } catch {
+        throw new SignInRequired();
+      }
+    },
+    async redeemToken() {
       const account = client.getActiveAccount();
       if (!account) throw new SignInRequired();
       try {

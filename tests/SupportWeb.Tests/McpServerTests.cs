@@ -126,13 +126,21 @@ public sealed class McpServerTests
             pending.GetProperty("id").GetString()!,
             pending.GetProperty("generation").GetInt32(),
             png,
-            "image/png");
+            "image/png",
+            pageText: "Sign-in failed",
+            overview: png);
 
         var toolResult = await captureTask;
         Assert.NotEqual(true, toolResult.IsError);
-        var image = Assert.Single(toolResult.Content.OfType<ImageContentBlock>());
-        Assert.Equal("image/png", image.MimeType);
-        Assert.Equal(png, image.DecodedData.ToArray());
+        var images = toolResult.Content.OfType<ImageContentBlock>().ToList();
+        Assert.Equal(2, images.Count);
+        Assert.All(images, image =>
+        {
+            Assert.Equal("image/png", image.MimeType);
+            Assert.Equal(png, image.DecodedData.ToArray());
+        });
+        Assert.Equal("Sign-in failed",
+            Assert.Single(toolResult.Content.OfType<TextContentBlock>()).Text);
         Assert.Empty(screenshots.Frames);
     }
 

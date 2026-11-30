@@ -188,13 +188,13 @@ public sealed class ScreenSpecialistHostingTests
         private static readonly byte[] PngBytes = CreateTestPng();
         public int CaptureCount { get; private set; }
 
-        public Task<(byte[] Bytes, string ContentType)> CaptureAsync(
+        public Task<ScreenCapture> CaptureAsync(
             string sessionId,
             string commandId,
             CancellationToken cancellationToken = default)
         {
             CaptureCount++;
-            return Task.FromResult((PngBytes, "image/png"));
+            return Task.FromResult(new ScreenCapture(PngBytes, "image/png"));
         }
 
         private static byte[] CreateTestPng()

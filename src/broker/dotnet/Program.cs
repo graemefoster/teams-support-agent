@@ -177,8 +177,7 @@ app.Use(async (context, next) =>
 {
     var service = context.Request.Path.StartsWithSegments("/internal");
     var api = context.Request.Path.StartsWithSegments("/api");
-    var isPublic = context.Request.Path == "/api/config" ||
-                   context.Request.Path == "/api/handoff/redeem";
+    var isPublic = context.Request.Path == "/api/config";
     if ((!api && !service) || isPublic)
     {
         await next();
@@ -225,7 +224,9 @@ app.MapPost("/api/handoff/redeem", async (
     CancellationToken cancellationToken) =>
 {
     var redeemed = await service.RedeemAsync(
-        Text(input.PairingCode, "pairingCode", 128), cancellationToken);
+        Text(input.PairingCode, "pairingCode", 128),
+        local ? null : OwnerOf(context),
+        cancellationToken);
     context.Response.Cookies.Append(
         Authenticator.CompanionCookieName,
         auth.IssueCompanion(redeemed.Owner),
@@ -298,6 +299,36 @@ app.MapPost("/api/frames/{captureId}", async (
         cancellationToken);
     return Results.NoContent();
 }).DisableAntiforgery();
+
+app.MapPost("/api/pageframes/{captureId}", async (
+    HttpContext context,
+    string captureId,
+    PageFrameRequest input,
+    Broker service,
+    CancellationToken cancellationToken) =>
+{
+    if (input.Image is null || input.Image.Length > 4 * 1024 * 1024 ||
+        input.Overview is { Length: > 4 * 1024 * 1024 } ||
+        input.PageText is null || input.PageText.Length > 20000)
+    {
+        throw ApiException.Invalid("A bounded screenshot and page text are required.");
+    }
+    byte[] bytes;
+    byte[]? overview;
+    try
+    {
+        bytes = Convert.FromBase64String(input.Image);
+        overview = input.Overview is null ? null : Convert.FromBase64String(input.Overview);
+    }
+    catch (FormatException)
+    {
+        throw ApiException.Invalid("The screenshot must be valid base64.");
+    }
+    await service.UploadAsync(
+        OwnerOf(context), Uuid(captureId), input.Generation,
+        bytes, input.ContentType ?? "", cancellationToken, input.PageText, overview);
+    return Results.NoContent();
+});
 
 app.MapPost("/api/end", async (
     HttpContext context, Broker service, CancellationToken cancellationToken) =>
@@ -408,7 +439,15 @@ app.MapPost("/internal/sessions/{id}/capture", async (
     var frame = await service.CaptureAsync(
         Uuid(id), Uuid(input.CommandId), cancellationToken);
     context.Response.Headers["X-Capture-Id"] = frame.CaptureId;
-    return Results.Bytes(frame.Bytes, frame.Type);
+    return frame.PageText is null
+        ? Results.Bytes(frame.Bytes, frame.Type)
+        : Results.Json(new
+        {
+            image = Convert.ToBase64String(frame.Bytes),
+            contentType = frame.Type,
+            pageText = frame.PageText,
+            overview = frame.Overview is null ? null : Convert.ToBase64String(frame.Overview),
+        });
 });
 
 app.MapPost("/internal/sessions/{id}/commands/{commandId}/captures/{captureId}/ack", async (
@@ -556,6 +595,8 @@ public sealed record CompleteRequest(string? Text);
 public sealed record FailureRequest(string? Message);
 public sealed record DeliveryRequest(string? Status);
 public sealed record CaptureRequest(string? CommandId);
+public sealed record PageFrameRequest(
+    int Generation, string? Image, string? ContentType, string? PageText, string? Overview);
 public sealed record BindRequest(
     string? TenantId,
     string? UserId,

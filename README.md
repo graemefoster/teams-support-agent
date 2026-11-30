@@ -1,9 +1,9 @@
 # Teams screen-aware support
 
-A conventional Teams personal app with bot chat, a Live session tab, and a
-connected browser screen-sharing companion.
-The agent sees a screenshot only after an explicit analysis request. It cannot
-control the desktop.
+A Teams personal app with bot chat, a **Live session** tab, and a browser
+screen-sharing companion. The agent sees a screenshot only after an explicit
+request and cannot control the desktop. An experimental browser extension can
+also share a selected BBC page and its visible text for analysis.
 
 Live discoveries, known integration quirks, and the distinction between proven
 behavior and pending checks are recorded in [Integration findings](docs/integration-findings.md).
@@ -42,7 +42,7 @@ Neither deployment needs Docker. The normal deployment reuses a Foundry project
 and `gpt-5.4` deployment; the foundation template can create them for a fresh
 environment.
 
-## Development
+## Local development
 
 ```sh
 npm install
@@ -118,6 +118,35 @@ Playground telemetry and event recording are disabled. The installed Playground
 CLI has no listen-host option, so a process-local Node preload restricts its
 otherwise unspecified TCP listeners to loopback.
 
+### Experimental BBC page sharing
+
+1. In Chrome or Edge, open the extensions page, enable developer mode, choose
+   **Load unpacked**, and select this repository's `extension` folder. If it
+   is already installed, reload it to pick up permission changes.
+2. Open the paired support companion, click the extension once, check the
+   displayed origin and choose **Connect this support companion**. Accept the
+   browser's site-access prompt. Repeat only if the companion origin changes.
+3. Open an HTTPS page on `bbc.com` or `www.bbc.com`. In the companion, click
+   **Choose BBC page**, select the tab and click **Share selected page**.
+4. Ask the agent to analyze. The extension sends a screenshot of the visible
+   area, a full-page overview and up to 20,000 characters of page content,
+   converted to Markdown inside the browser (raw HTML, form fields, hidden
+   elements and link query strings are not sent). The last visible-area image
+   is shown in the companion; it is not a live preview. Navigation or closing
+   the selected page stops page sharing.
+
+The prototype needs the powerful `debugger` and `tabs` permissions and site
+access to BBC and the connected companion. It can see tab metadata locally but
+lists only allowed BBC tabs in the companion. Developer Tools or another
+debugger attached to the target tab can prevent capture. It does not click or
+type. The overview is scaled to at most 1,920 pixels on its longest edge;
+off-screen content may not yet be loaded, and pages over 16,000 CSS pixels
+are rejected. Screenshots can include form values and cross-origin embedded
+content. Page text can also be sensitive, even on an allowed URL: the
+allowlist is not a data-loss-prevention guarantee. Page text is treated as
+untrusted content, and neither screenshots nor page text are archived by this
+app.
+
 ### Increment 1: local screenshot persistence
 
 The existing `/share` and `/analyze` flow now persists each validated image in
@@ -190,17 +219,19 @@ python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
   --web-url https://<web-host> --message-url https://<message-host>
 ```
 
-Package the deployable web app after building:
+Sideload `manifest/manifest.zip` (requires tenant custom app upload permission):
 
-```sh
-dotnet publish src/broker/dotnet/SupportWeb.csproj -c Release -o dist/web
-(cd dist/web && zip -r ../web.zip .)
-```
+- **Teams UI:** **Apps** → **Manage your apps** → **Upload an app** → **Upload
+  a custom app** → select `manifest/manifest.zip` → **Add** → **Open**.
+- **CLI (`atk`):**
+  ```sh
+  npm install -g @microsoft/m365agentstoolkit-cli
+  atk auth login
+  atk install --file-path manifest/manifest.zip --scope Personal
+  ```
 
-The publish output contains the ASP.NET Core broker and built React assets, but
-not source dependencies, secrets, or local build output. Foundry builds the C#
-project under `src/agent/dotnet` using the `dotnet_10` runtime and
-`codeConfiguration` in `azure.yaml`.
+If **Upload a custom app** is missing or greyed out, custom app upload is
+disabled by tenant policy and requires a Teams admin.
 
 ## Bot SSO and delegated Graph
 
@@ -294,11 +325,20 @@ Build locally with `dotnet publish`, then use direct ZIP deployment. The React
 workspace is compiled by the web project's MSBuild targets and published under
 `wwwroot`; Node is a build-time tool only and is not required by the running app.
 
-Provision the `SupportSessions` table before starting the broker; its startup
-recovery reads that table. `infra/main.bicep` now declares it explicitly.
-The companion enforces its own Entra token and session-cookie authentication.
-Review any existing App Service authentication settings before deploying over
-another application; do not change authentication without approval.
+- **Send screenshot to Teams:** available in both the Live session tab and
+  sharing window. The sharing window can queue a request (60-second expiry) but
+  never receives a Teams or Graph token. The open Teams tab authorizes it via
+  Teams SSO; the broker uses OAuth OBO (requiring delegated
+  `TeamsAppInstallation.ReadForUser` and `ChatMessage.Send` with consent) to
+  resolve the personal chat via `TEAMS_APP_ID`, capture one frame, and post it
+  as the user (15-second Graph timeout per call). Because Teams does not pass
+  Graph-hosted inline images to the bot as standard attachments, the broker
+  retains the bytes in memory for up to 2 minutes under the Graph message ID for
+  one-time claim by the Teams-woken agent.
+- **Stop Sharing** ends capture and cancels pending requests while keeping text
+  chat in Teams.
+- **End Session** deletes the app-owned transcript and invalidates pairing; it
+  cannot delete copies already retained by Teams or the model provider.
 
 Do not use `azd down` against a reused shared resource group: it can contain
 unrelated existing services.

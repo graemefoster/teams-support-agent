@@ -26,6 +26,10 @@ public sealed record ScreenshotAddress(
 
     public string BlobName =>
         $"{SessionPrefix}{Guid.Parse(CommandId):D}/{Generation.ToString(CultureInfo.InvariantCulture)}/{Guid.Parse(CaptureId):D}";
+
+    public string OverviewBlobName => $"{BlobName}.overview";
+
+    public string PageTextBlobName => $"{BlobName}.md";
 }
 
 public interface IScreenshotStore
@@ -47,12 +51,27 @@ public sealed class BlobScreenshotStore(
     public async Task SaveAsync(
         ScreenshotAddress address, Frame frame, CancellationToken cancellationToken)
     {
-        await container.GetBlobClient(address.BlobName).UploadAsync(
-            BinaryData.FromBytes(frame.Bytes),
+        await UploadAsync(address.BlobName, BinaryData.FromBytes(frame.Bytes), frame.Type, cancellationToken);
+        if (frame.Overview is not null)
+        {
+            await UploadAsync(address.OverviewBlobName, BinaryData.FromBytes(frame.Overview),
+                frame.Type, cancellationToken);
+        }
+        if (frame.PageText is not null)
+        {
+            await UploadAsync(address.PageTextBlobName, BinaryData.FromString(frame.PageText),
+                "text/markdown; charset=utf-8", cancellationToken);
+        }
+    }
+
+    private async Task UploadAsync(
+        string name, BinaryData content, string contentType, CancellationToken cancellationToken) =>
+        await container.GetBlobClient(name).UploadAsync(
+            content,
             new BlobUploadOptions
             {
                 Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All },
-                HttpHeaders = new BlobHttpHeaders { ContentType = frame.Type },
+                HttpHeaders = new BlobHttpHeaders { ContentType = contentType },
                 Metadata = new Dictionary<string, string>
                 {
                     [ExpiresMetadata] = clock.GetUtcNow().Add(options.Value.Retention)
@@ -60,14 +79,25 @@ public sealed class BlobScreenshotStore(
                 },
             },
             cancellationToken);
-    }
 
     public async Task<Frame> ReadAsync(
         ScreenshotAddress address, CancellationToken cancellationToken)
     {
+        var viewport = await DownloadAsync(address.BlobName, cancellationToken)
+            ?? throw ApiException.Missing();
+        var overview = await DownloadAsync(address.OverviewBlobName, cancellationToken);
+        var pageText = await DownloadAsync(address.PageTextBlobName, cancellationToken);
+        return new Frame(
+            viewport.Content.ToArray(), viewport.Details.ContentType,
+            pageText?.Content.ToString(), overview?.Content.ToArray());
+    }
+
+    private async Task<BlobDownloadResult?> DownloadAsync(
+        string name, CancellationToken cancellationToken)
+    {
         try
         {
-            var blob = container.GetBlobClient(address.BlobName);
+            var blob = container.GetBlobClient(name);
             var properties = await blob.GetPropertiesAsync(cancellationToken: cancellationToken);
             if (Expired(properties.Value.Metadata))
             {
@@ -82,18 +112,23 @@ public sealed class BlobScreenshotStore(
             {
                 throw new ApiException(410, "capture_expired", "The captured image has expired.");
             }
-            return new Frame(response.Value.Content.ToArray(), response.Value.Details.ContentType);
+            return response.Value;
         }
         catch (RequestFailedException error) when (error.Status == 404)
         {
-            throw ApiException.Missing();
+            return null;
         }
     }
 
     public async Task DeleteAsync(
-        ScreenshotAddress address, CancellationToken cancellationToken) =>
-        await container.GetBlobClient(address.BlobName).DeleteIfExistsAsync(
-            cancellationToken: cancellationToken);
+        ScreenshotAddress address, CancellationToken cancellationToken)
+    {
+        foreach (var name in new[] { address.BlobName, address.OverviewBlobName, address.PageTextBlobName })
+        {
+            await container.GetBlobClient(name).DeleteIfExistsAsync(
+                cancellationToken: cancellationToken);
+        }
+    }
 
     public async Task DeleteSessionAsync(Owner owner, CancellationToken cancellationToken)
     {

@@ -118,14 +118,15 @@ describe("authentication", () => {
     expect(mocks.configuration).not.toHaveBeenCalled();
   });
 
-  it("uses a redeemed companion cookie without initializing MSAL", async () => {
-    const { initializeAuth } = await import("./auth");
+  it("requires explicit Entra sign-in for a companion sharing link", async () => {
+    const { initializeAuth, SignInRequired } = await import("./auth");
     const client = await initializeAuth(undefined, true);
-    expect(client.signedIn).toBe(true);
+    expect(client.signedIn).toBe(false);
     expect(client.companion).toBe(true);
     await expect(client.token()).resolves.toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
-    expect(mocks.configuration).not.toHaveBeenCalled();
+    await expect(client.redeemToken()).rejects.toBeInstanceOf(SignInRequired);
+    expect(fetch).toHaveBeenCalled();
+    expect(mocks.configuration).toHaveBeenCalled();
   });
 
   it("allows explicit retry when initial Teams SSO requires attention", async () => {

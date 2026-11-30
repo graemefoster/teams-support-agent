@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Teams Support page sharing",
+  "version": "0.1.0",
+  "description": "Share an explicitly selected BBC page with a paired support session.",
+  "permissions": ["tabs", "debugger", "scripting", "storage"],
+  "host_permissions": ["https://bbc.com/*", "https://www.bbc.com/*"],
+  "optional_host_permissions": ["https://*/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html" }
+}

@@ -3,7 +3,9 @@ import { Api, ApiError, redeemCompanion } from "./api";
 import type { SupportSession } from "./api";
 import { initializeAuth, SignInRequired, TeamsSignInError } from "./auth";
 import type { AuthClient } from "./auth";
-import { captureFrame, requestTabCapture, requireTabCapture, TabCaptureError } from "./capture";
+import { captureFrame, requireTabCapture, requestTabCapture, TabCaptureError } from "./capture";
+import { captureExtensionPage, extensionRequest } from "./extension";
+import type { ExtensionPage } from "./extension";
 import { getTeamsAuthToken, initializeTeams, isEmbedded, openCompanion } from "./teams";
 
 const PAIR_STORAGE = "support.pendingPair";
@@ -28,16 +30,24 @@ export function App() {
   const [sharing, setSharing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [extensionSharing, setExtensionSharing] = useState(false);
+  const [sharedPage, setSharedPage] = useState<ExtensionPage | null>(null);
+  const [lastPageImage, setLastPageImage] = useState<string | null>(null);
+  const [pages, setPages] = useState<ExtensionPage[] | null>(null);
+  const [selectedPage, setSelectedPage] = useState("");
   const [ending, setEnding] = useState(false);
   const [endComplete, setEndComplete] = useState(false);
   const [pair] = useState(initialPair);
   const api = useRef<Api | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const media = useRef<MediaStream | null>(null);
+  const extensionMode = useRef(false);
+  const extensionStarting = useRef(false);
   const generation = useRef<number | null>(null);
   const epoch = useRef(0);
   const revision = useRef(0);
   const upload = useRef<AbortController | null>(null);
+  const attemptedCaptureId = useRef<string | null>(null);
   const controls = useRef<Promise<void>>(Promise.resolve());
   const controlPending = useRef(0);
   const ended = useRef(false);
@@ -53,12 +63,21 @@ export function App() {
     upload.current = null;
     for (const track of media.current?.getTracks() ?? []) track.stop();
     media.current = null;
+    if (extensionMode.current || extensionStarting.current) {
+      extensionMode.current = false;
+      extensionStarting.current = false;
+      void extensionRequest("stop").catch(report);
+    }
     generation.current = null;
     if (video.current) video.current.srcObject = null;
     if (mounted.current) {
       setSharing(false);
       setStarting(false);
       setCapturing(false);
+      setExtensionSharing(false);
+      setSharedPage(null);
+      setLastPageImage(null);
+      setPages(null);
     }
   }
 
@@ -94,32 +113,38 @@ export function App() {
             setCompanion(true);
             setConnection("Connecting secure sharing window");
           }
-          try {
-            await redeemCompanion(pair);
-          } catch (cause) {
-            if (mounted.current) {
-              setConnection("Sharing link unavailable");
-              setError(cause instanceof ApiError && (cause.status === 404 || cause.status === 410)
-                ? "This sharing link is invalid, expired, or already used. Return to Teams and request a fresh link."
-                : message(cause));
-            }
-            return;
-          }
           companionSession = true;
-          paired.current = true;
-          const url = new URL(window.location.href);
-          url.searchParams.delete("pair");
-          url.hash = "";
-          window.history.replaceState(null, "", url.href);
-          try { sessionStorage.removeItem(PAIR_STORAGE); } catch { /* Storage may be blocked. */ }
+          paired.current = false;
+          try { sessionStorage.setItem(PAIR_STORAGE, pair); } catch { /* Storage may be blocked. */ }
         }
         const client = await initializeAuth(inTeams ? getTeamsAuthToken : undefined, companionSession);
         if (!mounted.current) return;
         api.current = new Api(client);
         setAuth(client);
         setCompanion(client.companion);
-        setSignedIn(client.signedIn);
         setConnection(client.signedIn ? "Connecting" : "Not signed in");
+        setSignedIn(companionSession && pair ? false : client.signedIn);
+        if (companionSession && pair && client.signedIn && !paired.current) {
+          try {
+            const token = await client.redeemToken();
+            if (!token) throw new SignInRequired();
+            await redeemCompanion(pair, token);
+            paired.current = true;
+            const url = new URL(window.location.href);
+            url.searchParams.delete("pair");
+            url.hash = "";
+            window.history.replaceState(null, "", url.href);
+            try { sessionStorage.removeItem(PAIR_STORAGE); } catch { /* Storage may be blocked. */ }
+            setSignedIn(true);
+            setConnection("Connecting");
+          } catch (cause) {
+            setConnection("Sharing link unavailable");
+            setError(cause instanceof ApiError && (cause.status === 404 || cause.status === 410)
+              ? "This sharing link is invalid, expired, or already used. Return to Teams and request a fresh link."
+              : message(cause));
+            return;
+          }
+        }
         if (client.redirectError) setError("Redirect sign-in did not complete. Select Sign in to try again.");
       } catch (cause) {
         if (mounted.current) {
@@ -136,6 +161,52 @@ export function App() {
       window.removeEventListener("pagehide", onPageHide);
     };
   }, []);
+
+  useEffect(() => {
+    function receive(event: MessageEvent) {
+      if (event.source !== window || event.origin !== location.origin ||
+          event.data?.source !== "teams-support-extension") return;
+      if (event.data.type === "status") {
+        const ready = event.data.ready === true;
+        if (!ready && (extensionMode.current || extensionStarting.current)) {
+          setError("The selected page changed or was closed. Page sharing stopped.");
+          void stopSharing();
+        }
+      } else if (event.data.type === "select-page" && event.data.page &&
+          !isEmbedded && api.current && !ended.current && !media.current) {
+        const page = event.data.page as ExtensionPage;
+        if (typeof page.id !== "number" || typeof page.url !== "string" || typeof page.title !== "string") return;
+        const atEpoch = ++epoch.current;
+        extensionStarting.current = true;
+        setStarting(true);
+        setError("");
+        void (async () => {
+          try {
+            await enqueueControl(async () => {
+              if (atEpoch !== epoch.current || !api.current) return;
+              const next = await api.current.post<SupportSession>("/sharing", { sharing: true });
+              if (atEpoch !== epoch.current || !mounted.current) return;
+              extensionMode.current = true;
+              generation.current = next.generation;
+              setSession(next);
+              setSharing(true);
+              setExtensionSharing(true);
+              setSharedPage(page);
+              setLastPageImage(null);
+              setPages(null);
+              setConnection("Connected · BBC page sharing on request");
+            });
+          } catch (cause) { report(cause); }
+          finally {
+            extensionStarting.current = false;
+            if (mounted.current && atEpoch === epoch.current) setStarting(false);
+          }
+        })();
+      }
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [signedIn]);
 
   useEffect(() => {
     if (!signedIn || !api.current) return;
@@ -168,7 +239,7 @@ export function App() {
           atRevision = revision.current;
           const next = await client.request<SupportSession>("/session", { signal: abort.signal });
           if (abort.signal.aborted || ended.current || revision.current !== atRevision) return;
-          if (media.current && generation.current !== null &&
+          if ((media.current || extensionMode.current) && generation.current !== null &&
               (!next.sharing || next.generation !== generation.current)) {
             stopLocal();
             setError("Sharing was stopped or replaced in another window. Your local capture has stopped.");
@@ -196,35 +267,72 @@ export function App() {
 
   useEffect(() => {
     const pending = session?.pendingCapture;
-    if (!pending || !signedIn || ended.current || !api.current
-      || controlPending.current > 0 || upload.current) return;
-    if (!media.current || !video.current || !session.sharing || generation.current !== pending.generation) {
+    if (!pending) {
+      attemptedCaptureId.current = null;
+      return;
+    }
+    if (!signedIn || ended.current || !api.current
+      || controlPending.current > 0 || upload.current
+      || attemptedCaptureId.current === pending.id) return;
+    if ((!extensionMode.current && (!media.current || !video.current)) ||
+        !session.sharing || generation.current !== pending.generation) {
       setError(isEmbedded
         ? "A screen was requested. Keep the sharing browser in the foreground; this tab cannot capture."
         : "A screen was requested, but this window is not sharing. Start sharing here, then ask again.");
       return;
     }
+    attemptedCaptureId.current = pending.id;
     const controller = new AbortController();
     upload.current = controller;
     const atEpoch = epoch.current;
     const stream = media.current;
     const preview = video.current;
+    const extension = extensionMode.current;
     const client = api.current;
     setCapturing(true);
     void (async () => {
       try {
-        const frame = await captureFrame(preview, stream, controller.signal);
-        if (atEpoch !== epoch.current || media.current !== stream) return;
-        requireTabCapture(stream);
-        await client.request(`/frames/${encodeURIComponent(pending.id)}`, {
-          method: "POST",
-          body: frame,
-          headers: { "Content-Type": frame.type, "X-Capture-Generation": String(pending.generation) },
-          signal: controller.signal,
-        });
+        if (extension) {
+          const result = await captureExtensionPage(pending.pageTextAllowed === true);
+          if (atEpoch !== epoch.current || !extensionMode.current) return;
+          if (pending.pageTextAllowed) {
+            await client.post(`/pageframes/${encodeURIComponent(pending.id)}`, {
+              generation: pending.generation, ...result,
+            }, controller.signal);
+          } else {
+            const binary = atob(result.image);
+            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+            await client.request(`/frames/${encodeURIComponent(pending.id)}`, {
+              method: "POST",
+              body: new Blob([bytes], { type: result.contentType }),
+              headers: { "Content-Type": result.contentType, "X-Capture-Generation": String(pending.generation) },
+              signal: controller.signal,
+            });
+          }
+          if (atEpoch === epoch.current && extensionMode.current && !controller.signal.aborted) {
+            setLastPageImage(`data:${result.contentType};base64,${result.image}`);
+          }
+        } else {
+          if (!preview || !stream) throw new Error("The shared screen is unavailable.");
+          const frame = await captureFrame(preview, stream, controller.signal);
+          if (atEpoch !== epoch.current || media.current !== stream) return;
+          requireTabCapture(stream);
+          await client.request(`/frames/${encodeURIComponent(pending.id)}`, {
+            method: "POST",
+            body: frame,
+            headers: { "Content-Type": frame.type, "X-Capture-Generation": String(pending.generation) },
+            signal: controller.signal,
+          });
+        }
       } catch (cause) {
-        if (cause instanceof TabCaptureError) await stopSharing();
-        report(cause);
+        if (cause instanceof TabCaptureError) {
+          await stopSharing();
+          report(cause);
+        } else if (cause instanceof ApiError && cause.status === 404) {
+          setError("This capture request expired. Send /analyse again.");
+        } else {
+          report(cause);
+        }
       }
       finally {
         if (upload.current === controller) {
@@ -246,6 +354,17 @@ export function App() {
     try {
       if (redirect && pair) sessionStorage.setItem(PAIR_STORAGE, pair);
       await auth.signIn(redirect);
+      if (companion && pair && !paired.current) {
+        const token = await auth.redeemToken();
+        if (!token) throw new SignInRequired();
+        await redeemCompanion(pair, token);
+        paired.current = true;
+        const url = new URL(window.location.href);
+        url.searchParams.delete("pair");
+        url.hash = "";
+        window.history.replaceState(null, "", url.href);
+        try { sessionStorage.removeItem(PAIR_STORAGE); } catch { /* Storage may be blocked. */ }
+      }
       setSignedIn(auth.signedIn);
       setConnection("Connecting");
     } catch (cause) {
@@ -273,6 +392,7 @@ export function App() {
       return;
     }
     const atEpoch = ++epoch.current;
+    setPages(null);
     setStarting(true);
     setError("");
     try {
@@ -306,6 +426,51 @@ export function App() {
         }
       }
     } finally { if (mounted.current && atEpoch === epoch.current) setStarting(false); }
+  }
+
+  async function choosePage() {
+    if (isEmbedded || !signedIn || !session || starting || session.sharing || ended.current) return;
+    setStarting(true);
+    setError("");
+    try {
+      const result = await extensionRequest("list");
+      if (!Array.isArray(result.pages)) throw new Error("The browser extension returned an invalid page list.");
+      setPages(result.pages);
+      setSelectedPage(result.pages[0] ? String(result.pages[0].id) : "");
+    } catch (cause) { report(cause); }
+    finally { if (mounted.current) setStarting(false); }
+  }
+
+  async function startPageSharing() {
+    if (isEmbedded || !api.current || !session ||
+        starting || session.sharing || ended.current) return;
+    const page = pages?.find(item => String(item.id) === selectedPage);
+    if (!page) return;
+    const atEpoch = ++epoch.current;
+    extensionStarting.current = true;
+    setStarting(true);
+    setError("");
+    try {
+      await extensionRequest("select", { tabId: page.id, url: page.url });
+      if (atEpoch !== epoch.current || !mounted.current) return;
+      await enqueueControl(async () => {
+        if (atEpoch !== epoch.current || !api.current) return;
+        const next = await api.current.post<SupportSession>("/sharing", { sharing: true });
+        if (atEpoch !== epoch.current || !mounted.current) return;
+        extensionMode.current = true;
+        generation.current = next.generation;
+        setSession(next);
+        setSharing(true);
+        setExtensionSharing(true);
+        setSharedPage(page);
+        setPages(null);
+        setConnection("Connected · BBC page sharing on request");
+      });
+    } catch (cause) { report(cause); }
+    finally {
+      extensionStarting.current = false;
+      if (mounted.current && atEpoch === epoch.current) setStarting(false);
+    }
   }
 
   async function stopSharing() {
@@ -373,8 +538,14 @@ export function App() {
       </section>}
 
       {!signedIn && companion && <section className="sign-in-panel panel">
-        <div><p className="eyebrow">SHARING WINDOW NOT CONNECTED</p><h2>Open a fresh link from Teams</h2>
-          <p>Return to the Teams support chat and send <strong>/share</strong>. Sharing links are single-use and expire quickly.</p></div>
+        <div><p className="eyebrow">PRIVATE BY DESIGN</p><h2>Sign in to connect this sharing window</h2>
+          <p>Use the same organization account shown in Teams. The sharing code only works for that user.</p></div>
+        <div className="auth-actions">
+          <button className="primary" disabled={!auth || signingIn} onClick={() => { void signIn(); }}>
+            {signingIn ? "Signing in…" : "Sign in"}</button>
+          <button className="text-button" disabled={!auth || signingIn} onClick={() => { void signIn(true); }}>
+            Sign in with redirect</button>
+        </div>
       </section>}
 
       {isEmbedded && <section className="browser-notice panel">
@@ -393,16 +564,33 @@ export function App() {
         {!isEmbedded && <section className="panel capture-panel" aria-labelledby="capture-heading">
           <div className="section-heading"><div><p className="eyebrow">01 / SCREEN CONTEXT</p><h2 id="capture-heading">You’re in control</h2></div>
             <span className={`pill ${sharing ? "sharing" : ""}`}>{sharing ? "Sharing" : session?.sharing ? "Sharing elsewhere" : "Not sharing"}</span></div>
-          <div className={`preview ${sharing || starting ? "has-stream" : ""}`}>
+          <div className={`preview ${sharing && (!extensionSharing || lastPageImage) ? "has-stream" : ""}`}>
             <video ref={video} muted playsInline aria-label="Local preview of your shared browser tab" />
+            {extensionSharing && (lastPageImage
+              ? <><img src={lastPageImage} alt="Last captured visible area of the BBC page" />
+                <span className="preview-caption">Last captured visible area · not live</span></>
+              : <div className="preview-placeholder">
+                <h3>BBC page ready</h3><p>{sharedPage?.title}</p><p>The first capture appears here after analysis.</p></div>)}
             {!sharing && !starting && <div className="preview-placeholder"><span aria-hidden="true">▣</span>
               <h3>Browser-tab sharing only</h3><p>Choose a browser tab. Windows and entire screens are not supported. No audio is captured.</p></div>}
             {starting && <span className="preview-caption">Waiting for tab permission and a live preview…</span>}
-            {sharing && <span className="preview-caption">{capturing ? "Sending one requested screenshot…" : "Local preview · not a live video upload"}</span>}
+            {sharing && !extensionSharing && <span className="preview-caption">{capturing ? "Sending one requested screenshot…" : "Local preview · not a live video upload"}</span>}
           </div>
           <button className="primary wide" disabled={!signedIn || !session || sharing || starting || isEmbedded || !!session?.sharing || ended.current}
-            onClick={() => { void startSharing(); }}>{starting ? "Starting…" : sharing ? "Tab sharing is on" : "Start sharing"}</button>
-          <p className="privacy-note">Screenshots go only to the support agent over the secure back-channel when you request analysis in Teams. They are not posted into your Teams chat.</p>
+            onClick={() => { void startSharing(); }}>{starting ? "Starting…" : sharing && !extensionSharing ? "Tab sharing is on" : "Share a browser tab"}</button>
+          <button className="secondary wide choose-page" disabled={!signedIn || !session || sharing || starting || !!session?.sharing || ended.current}
+            onClick={() => { void choosePage(); }}>Choose BBC page</button>
+          {pages && <div className="page-choice">
+            {pages.length ? <>
+              <label htmlFor="bbc-page">Choose an open BBC tab</label>
+              <select id="bbc-page" value={selectedPage} onChange={event => setSelectedPage(event.target.value)}>
+                {pages.map(page => <option key={page.id} value={page.id}>{page.title} — {page.url}</option>)}
+              </select>
+              <button className="primary" disabled={starting || !selectedPage}
+                onClick={() => { void startPageSharing(); }}>Share selected page</button>
+            </> : <p>No BBC tabs found. Open bbc.com or www.bbc.com, then choose again.</p>}
+          </div>}
+          <p className="privacy-note">Screenshots go only to the support agent over the secure back-channel when you request analysis in Teams. They are not posted into your Teams chat. Page sharing also sends bounded page text; screenshots can include form values and embedded content.</p>
           <div className="capture-tip"><strong>Keep this sharing window open</strong><p>You can return to Teams after sharing starts. The app sends one fresh screenshot only when you request analysis.</p></div>
         </section>}
 

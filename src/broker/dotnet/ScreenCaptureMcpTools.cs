@@ -12,8 +12,9 @@ public sealed class ScreenCaptureMcpTools(
     [McpServerTool(Name = "capture_shared_screen", ReadOnly = true)]
     [Description(
         "Captures one user-authorized screenshot from the active shared browser tab for the " +
-        "specified support session and command, returning the image and deleting the ephemeral blob.")]
-    public async Task<ImageContentBlock> CaptureSharedScreenAsync(
+        "specified support session and command, returning the visible-area image, an optional " +
+        "full-page overview and bounded page Markdown, and deleting the ephemeral blobs.")]
+    public async Task<IEnumerable<ContentBlock>> CaptureSharedScreenAsync(
         [Description("Support session UUID.")] string sessionId,
         [Description("Authorized support command UUID.")] string commandId,
         CancellationToken cancellationToken = default)
@@ -27,9 +28,19 @@ public sealed class ScreenCaptureMcpTools(
         await broker.AcknowledgeCaptureAsync(
             sessionId, commandId, frame.CaptureId, cancellationToken);
         logger.LogInformation(
-            "mcp_capture_completed session={Session} command={Command} bytes={Bytes} content_type={ContentType}",
-            sessionId, commandId, frame.Bytes.Length, frame.Type);
+            "mcp_capture_completed session={Session} command={Command} bytes={Bytes} content_type={ContentType} overview={Overview} page_text_chars={PageTextChars}",
+            sessionId, commandId, frame.Bytes.Length, frame.Type,
+            frame.Overview is not null, frame.PageText?.Length ?? 0);
 
-        return ImageContentBlock.FromBytes(frame.Bytes, frame.Type);
+        List<ContentBlock> content = [ImageContentBlock.FromBytes(frame.Bytes, frame.Type)];
+        if (frame.Overview is not null)
+        {
+            content.Add(ImageContentBlock.FromBytes(frame.Overview, frame.Type));
+        }
+        if (frame.PageText is not null)
+        {
+            content.Add(new TextContentBlock { Text = frame.PageText });
+        }
+        return content;
     }
 }
