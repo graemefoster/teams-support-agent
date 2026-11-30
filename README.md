@@ -10,19 +10,14 @@ behavior and pending checks are recorded in [Integration findings](docs/integrat
 
 ## Architecture diagram
 
-The diagram shows the **implemented local demo**, not the planned cloud hosting
-described below: the .NET 10 agent and ASP.NET Core broker run locally behind Dev
-Tunnels or ngrok, Azurite holds text/session state and short-lived screenshot
-blobs, and the model deployment is in Azure. The existing diagram predates the
-Blob-backed screenshot relay.
+![Teams support architecture](docs/architecture.png)
 
-![Local Teams support architecture and screenshot flow](docs/diagrams/architecture.svg)
-
-View the [SVG](docs/diagrams/architecture.svg), use the
-[PNG](docs/diagrams/architecture.png) in presentations, or edit the
-[Excalidraw source](docs/diagrams/architecture.excalidraw).
-The seven numbered steps show the complete screenshot request/response flow.
-The browser never starts agent work, and the broker never invokes the agent.
+Teams delivers activities through the firewall to the MAF Magentic orchestrator
+web app, which shares an App Service plan with the companion broker API and SPA.
+The orchestrator delegates screen questions to the Foundry-hosted Screen
+Specialist over the Responses API; the specialist captures through the broker's
+MCP tool. The companion browser reaches the broker directly on the private
+network. Edit the [draw.io source](docs/architecture.drawio).
 
 ## Hosting
 
