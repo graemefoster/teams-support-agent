@@ -320,21 +320,6 @@ Build locally with `dotnet publish`, then use direct ZIP deployment. The React
 workspace is compiled by the web project's MSBuild targets and published under
 `wwwroot`; Node is a build-time tool only and is not required by the running app.
 
-- **Send screenshot to Teams:** available in both the Live session tab and
-  sharing window. The sharing window can queue a request (60-second expiry) but
-  never receives a Teams or Graph token. The open Teams tab authorizes it via
-  Teams SSO; the broker uses OAuth OBO (requiring delegated
-  `TeamsAppInstallation.ReadForUser` and `ChatMessage.Send` with consent) to
-  resolve the personal chat via `TEAMS_APP_ID`, capture one frame, and post it
-  as the user (15-second Graph timeout per call). Because Teams does not pass
-  Graph-hosted inline images to the bot as standard attachments, the broker
-  retains the bytes in memory for up to 2 minutes under the Graph message ID for
-  one-time claim by the Teams-woken agent.
-- **Stop Sharing** ends capture and cancels pending requests while keeping text
-  chat in Teams.
-- **End Session** deletes the app-owned transcript and invalidates pairing; it
-  cannot delete copies already retained by Teams or the model provider.
-
 Do not use `azd down` against a reused shared resource group: it can contain
 unrelated existing services.
 The current Bicep references the existing App Service and configures its Linux
