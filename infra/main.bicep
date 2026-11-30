@@ -4,6 +4,9 @@ param location string = resourceGroup().location
 param webAppName string
 param foundryAccountName string
 param agentPrincipalId string = ''
+param apiClientId string = ''
+param screenSpecialistUrl string = ''
+param environmentName string = ''
 
 var suffix = uniqueString(resourceGroup().id, 'teams-support')
 
@@ -90,3 +93,21 @@ output BROKER_URL string = publicUrl
 output PUBLIC_URL string = publicUrl
 output STORAGE_ACCOUNT_URL string = 'https://${storage.name}.table.${environment().suffixes.storage}'
 output SERVICE_BROKER_RESOURCE_NAME string = webApp.name
+
+module orchestrator 'orchestrator.bicep' = if (!empty(apiClientId) && !empty(screenSpecialistUrl)) {
+  name: 'orchestrator'
+  params: {
+    location: location
+    foundryAccountName: foundryAccountName
+    apiClientId: apiClientId
+    brokerUrl: publicUrl
+    publicUrl: publicUrl
+    screenSpecialistUrl: screenSpecialistUrl
+    environmentName: environmentName
+  }
+}
+
+output ORCHESTRATOR_CLIENT_ID string = orchestrator.?outputs.ORCHESTRATOR_CLIENT_ID ?? ''
+output ORCHESTRATOR_PRINCIPAL_ID string = orchestrator.?outputs.ORCHESTRATOR_PRINCIPAL_ID ?? ''
+output ORCHESTRATOR_URL string = orchestrator.?outputs.ORCHESTRATOR_URL ?? ''
+output SERVICE_SUPPORT_AGENT_RESOURCE_NAME string = orchestrator.?outputs.SERVICE_SUPPORT_AGENT_RESOURCE_NAME ?? ''

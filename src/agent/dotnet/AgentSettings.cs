@@ -65,9 +65,10 @@ public sealed record AgentSettings(
         const string connection = "Connections:ServiceConnection:Settings";
         var botClientId = Required($"{connection}:ClientId");
         var authType = Required($"{connection}:AuthType");
+        // IdentityProxyManager is Foundry hosting; UserManagedIdentity is App Service.
         if (local
             ? authType is not ("ClientSecret" or "WorkloadIdentity")
-            : authType != "IdentityProxyManager")
+            : authType is not ("IdentityProxyManager" or "UserManagedIdentity"))
         {
             throw new InvalidOperationException(
                 "ServiceConnection AuthType must match SUPPORT_LOCAL.");

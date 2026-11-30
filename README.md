@@ -21,14 +21,17 @@ network. Edit the [draw.io source](docs/architecture.drawio).
 
 ## Hosting
 
-- **Teams:** the hosted deployment creates an Azure Bot with a Teams channel,
-  bound to the hosted agent identity. Local tooling can use a Teams-managed bot
-  registration instead. The app package owns both the Chat and Live session tabs;
-  it does not create an Agent 365 teammate user.
-- **Foundry:** .NET 10 source bundle, raw Activity Protocol, and Microsoft 365
-  Agents SDK. Teams is the only place to send messages or request analysis.
-- **Azure App Service:** the ASP.NET Core backend and built React UI in one
-  code/ZIP deployment to your configured web app.
+- **Teams:** `infra/orchestrator.bicep` creates an Azure Bot (user-assigned
+  managed identity) with a Teams channel whose messaging endpoint is the
+  orchestrator web app's `/api/messages`. Local tooling can use a Teams-managed
+  bot registration instead. The app package owns both the Chat and Live session
+  tabs; it does not create an Agent 365 teammate user.
+- **Azure App Service (one plan, two web apps):** the MAF Magentic orchestrator
+  (Teams bot, Microsoft 365 Agents SDK, `src/agent/dotnet`) and the companion
+  broker API with the built React UI (`src/broker/dotnet`). Both are .NET 10
+  code/ZIP deployments.
+- **Foundry:** only the Screen Specialist runs as a hosted agent; the
+  orchestrator calls it over the Responses API with its managed identity.
 - **Azure Tables:** conversation bindings, text transcript, and command metadata.
 - **Private Blob Storage:** short-lived screenshots, deleted after the agent
   validates and acknowledges receipt. Azurite supplies both storage services locally.
@@ -52,12 +55,11 @@ App Service configuration. The production Activity endpoints always require
 their normal authentication; the optional local Playground transport is separate.
 The agent's SDK connection defaults live in `appsettings.json`; deployment-specific
 values use standard .NET configuration overrides such as
-`Connections__ServiceConnection__Settings__ClientId`. Foundry runs the agent on
-port 8088 at `/activity/messages`, with `/readiness` and `/liveness` probes.
-The authenticated `/api/messages` alias is retained for local Teams tooling.
-Inside a Foundry session, `/activity/messages` relies on the isolated gateway's
-`BotServiceRbac` authentication and supplies the bot identity to the SDK for
-outbound replies. Outside Foundry, both message routes require a channel JWT.
+`Connections__ServiceConnection__Settings__ClientId`. On App Service the
+orchestrator uses `AuthType=UserManagedIdentity` and listens on 8080 (`URLS`);
+locally it listens on 8088. `/api/messages` and `/activity/messages` both require
+a channel JWT, with `/readiness` and `/liveness` probes. The Foundry
+`BotServiceRbac` gateway path remains in code but is not the deployed host.
 The agent still checks the activity's tenant, user, and conversation before
 accessing a support session.
 Regenerate older `.env.local` files using `scripts/configure-local.py` below to
@@ -257,17 +259,17 @@ Record the foundation outputs in the private `azd` environment before running
 `azd provision`: `SERVICE_BROKER_RESOURCE_NAME`, `FOUNDRY_ACCOUNT_NAME`,
 `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_AI_PROJECT_ID`, `MODEL_ENDPOINT`, `BROKER_URL`,
 and `PUBLIC_URL`. Set `AZURE_RESOURCE_GROUP` to the same dedicated group.
-For the first provision, set
-`AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID` to an empty value: the
-agent's model role is deferred until its identity exists. After the first agent
-deployment records that identity, rerun `azd provision` and verify the model
-role. Redeploy `support-agent` so its SDK connection client ID resolves to the
-generated identity before sending Teams messages.
+`azd provision` also deploys `infra/orchestrator.bicep` when `API_CLIENT_ID`
+and `SCREEN_SPECIALIST_URL` are set. It creates the orchestrator identity, web
+app, model and Foundry project roles, and the managed-identity Azure Bot. Add
+the orchestrator's principal ID to the broker's `ADDITIONAL_SERVICE_PRINCIPAL_IDS`
+so it can call `/internal` routes.
 Configure the API ID plus private `COMPANION_SESSION_SECRET`; the secret is
 forwarded to the broker without being embedded in its package.
 Rebind the API application's identifier
 URI and browser redirect to the new web URL, then regenerate the Teams package
-using the deployed hosted agent's bot identity. Existing registrations and
+with `--bot-client-id` set to `ORCHESTRATOR_CLIENT_ID` and `--message-url` set to
+`ORCHESTRATOR_URL`. Existing registrations and
 delegated consent are not replaced by the foundation template.
 
 Configure your existing App Service to host the companion on the .NET 10 runtime.
@@ -286,9 +288,6 @@ Set deployment-specific values in your private `azd` environment before provisio
 or deploying: `AZURE_TENANT_ID`, `AZURE_LOCATION`, `SERVICE_BROKER_RESOURCE_NAME`,
 `FOUNDRY_ACCOUNT_NAME`, `FOUNDRY_PROJECT_ENDPOINT`, `MODEL_ENDPOINT`,
 `API_CLIENT_ID` and `API_RESOURCE_URI`.
-`AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID` must identify the hosted
-agent's service principal for the model-access role assignment. Identity output
-variables in `azure.yaml` must match the identity created for your hosted agent.
 The infrastructure outputs supply the broker URLs, storage endpoint, and broker
 identity. No provisioning or deployment is performed by the cleanup process.
 

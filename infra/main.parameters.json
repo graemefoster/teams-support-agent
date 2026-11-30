@@ -5,6 +5,9 @@
     "location": {"value": "${AZURE_LOCATION}"},
     "webAppName": {"value": "${SERVICE_BROKER_RESOURCE_NAME}"},
     "foundryAccountName": {"value": "${FOUNDRY_ACCOUNT_NAME}"},
-    "agentPrincipalId": {"value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"}
+    "agentPrincipalId": {"value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"},
+    "apiClientId": {"value": "${API_CLIENT_ID}"},
+    "screenSpecialistUrl": {"value": "${SCREEN_SPECIALIST_URL}"},
+    "environmentName": {"value": "${AZURE_ENV_NAME}"}
   }
 }

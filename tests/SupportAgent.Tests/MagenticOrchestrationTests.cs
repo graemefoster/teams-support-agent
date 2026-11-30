@@ -245,6 +245,38 @@ public sealed class MagenticOrchestrationTests
         Assert.Equal(new Uri("http://127.0.0.1:8089/"), valid.ScreenSpecialistUrl);
     }
 
+    [Theory]
+    [InlineData("0", "UserManagedIdentity", true)]
+    [InlineData("0", "IdentityProxyManager", true)]
+    [InlineData("0", "ClientSecret", false)]
+    [InlineData("1", "UserManagedIdentity", false)]
+    public void AgentSettings_AcceptsHostedBotAuthTypesOnlyOutsideLocalMode(
+        string local, string authType, bool valid)
+    {
+        var config = new Dictionary<string, string?>
+        {
+            ["TENANT_ID"] = "t",
+            ["API_CLIENT_ID"] = "a",
+            ["BROKER_URL"] = local == "1" ? "http://127.0.0.1:3000" : "https://broker.example.com",
+            ["MODEL_ENDPOINT"] = "https://example.openai.azure.com/openai/v1/",
+            ["PUBLIC_URL"] = "https://example.com",
+            ["SUPPORT_LOCAL"] = local,
+            ["LOCAL_SERVICE_TOKEN"] = LocalToken,
+            ["Connections:ServiceConnection:Settings:ClientId"] = "bot",
+            ["Connections:ServiceConnection:Settings:AuthType"] = authType,
+            ["Connections:ServiceConnection:Settings:AuthorityEndpoint"] = "https://login.microsoftonline.com/t",
+        };
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(config).Build();
+        if (valid)
+        {
+            Assert.Equal("bot", AgentSettings.Load(cfg).BotClientId);
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(() => AgentSettings.Load(cfg));
+        }
+    }
+
     private sealed record SpecialistCall(string SessionId, string CommandId, string Input, bool CaptureAuthorized);
 
     private sealed class RecordingScreenSpecialistClient : IScreenSpecialistClient
