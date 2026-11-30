@@ -44,6 +44,44 @@ public sealed class BrokerClient(
         return (await response.Content.ReadAsByteArrayAsync(cancellationToken), type);
     }
 
+    public async Task<CapturedPage> CaptureAsync(
+        string path, object body, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(
+            HttpMethod.Post, path, body, cancellationToken);
+        var type = response.Content.Headers.ContentType?.MediaType;
+        if (type is "image/jpeg" or "image/png")
+        {
+            return new CapturedPage(
+                await response.Content.ReadAsByteArrayAsync(cancellationToken), type, null);
+        }
+        if (type != "application/json")
+        {
+            throw new InvalidDataException("The capture response has an invalid content type.");
+        }
+        var capture = await ReadJsonAsync(response, cancellationToken);
+        var contentType = capture.GetProperty("contentType").GetString();
+        var text = capture.GetProperty("pageText").GetString();
+        if (contentType is not ("image/jpeg" or "image/png") ||
+            text is null || text.Length > 20000)
+        {
+            throw new InvalidDataException("The captured page is invalid.");
+        }
+        try
+        {
+            return new CapturedPage(
+                Convert.FromBase64String(capture.GetProperty("image").GetString()!),
+                contentType, text,
+                capture.TryGetProperty("overview", out var overview) &&
+                overview.ValueKind == JsonValueKind.String
+                    ? Convert.FromBase64String(overview.GetString()!) : null);
+        }
+        catch (FormatException error)
+        {
+            throw new InvalidDataException("The captured screenshot is invalid.", error);
+        }
+    }
+
     public async Task<HttpStatusCode> TryPostAsync(
         string path, object body, CancellationToken cancellationToken = default)
     {
@@ -112,3 +150,6 @@ public sealed class BrokerException(HttpStatusCode statusCode) : Exception
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
 }
+
+public sealed record CapturedPage(
+    byte[] Bytes, string ContentType, string? PageText, byte[]? Overview = null);

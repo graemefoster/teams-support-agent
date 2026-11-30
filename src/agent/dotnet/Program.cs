@@ -11,6 +11,18 @@ var settings = AgentSettings.Load(builder.Configuration);
 var foundryHosted = !settings.Local &&
     !string.IsNullOrWhiteSpace(
         builder.Configuration["FOUNDRY_AGENT_SESSION_ID"]);
+if (settings.Playground is { } playground)
+{
+    if (!builder.Environment.IsDevelopment() ||
+        !string.IsNullOrWhiteSpace(
+            builder.Configuration["FOUNDRY_AGENT_SESSION_ID"]))
+    {
+        throw new InvalidOperationException(
+            "Playground is only supported in local Development hosts.");
+    }
+    builder.WebHost.ConfigureKestrel(options =>
+        options.Listen(System.Net.IPAddress.Loopback, playground.Port));
+}
 
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenCredential>(_ =>

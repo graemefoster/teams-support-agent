@@ -1,0 +1,9 @@
+body { font: 14px/1.45 system-ui, sans-serif; color: #172826; width: 310px; padding: 14px; }
+h1 { font-size: 19px; margin: 0 0 8px; }
+ol { padding-left: 20px; }
+button { display: block; width: 100%; margin-top: 8px; padding: 9px; border: 1px solid #235747; border-radius: 4px; background: white; color: #173c39; cursor: pointer; text-align: left; }
+button.active { background: #e8f3ee; font-weight: 600; }
+button:focus-visible { outline: 3px solid #2678ba; outline-offset: 2px; }
+[hidden] { display: none !important; }
+.pages-heading { margin: 8px 0 4px; font-weight: 600; }
+#status { min-height: 1.5em; overflow-wrap: anywhere; }

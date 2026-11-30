@@ -5,7 +5,8 @@ namespace TeamsSupport.Agent;
 
 public static class ChannelValidation
 {
-    public static string ValidateIdentity(IActivity activity, string tenantId)
+    public static string ValidateIdentity(
+        IActivity activity, string tenantId, Uri? playgroundServiceUrl = null)
     {
         if (activity.ChannelId != Channels.Msteams ||
             activity.Conversation is null)
@@ -31,10 +32,12 @@ public static class ChannelValidation
                 "A signed-in Teams user is required.");
         }
         if (!Uri.TryCreate(activity.ServiceUrl, UriKind.Absolute, out var service) ||
-            service.Scheme != Uri.UriSchemeHttps ||
-            !(service.Host == "smba.trafficmanager.net" ||
-              service.Host.EndsWith(".botframework.com",
-                  StringComparison.OrdinalIgnoreCase)))
+            (playgroundServiceUrl is not null
+                ? service.AbsoluteUri != playgroundServiceUrl.AbsoluteUri
+                : service.Scheme != Uri.UriSchemeHttps ||
+                  !(service.Host == "smba.trafficmanager.net" ||
+                    service.Host.EndsWith(".botframework.com",
+                        StringComparison.OrdinalIgnoreCase))))
         {
             throw new InvalidDataException(
                 "Unsupported Teams connector endpoint.");
@@ -43,9 +46,11 @@ public static class ChannelValidation
     }
 
     public static string Validate(
-        IActivity activity, string tenantId, JsonElement? boundSession = null)
+        IActivity activity, string tenantId, JsonElement? boundSession = null,
+        Uri? playgroundServiceUrl = null)
     {
-        var userId = ValidateIdentity(activity, tenantId);
+        var userId = ValidateIdentity(
+            activity, tenantId, playgroundServiceUrl);
         if (boundSession is null)
         {
             if (activity.Conversation?.ConversationType != "personal")

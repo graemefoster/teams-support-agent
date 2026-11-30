@@ -11,6 +11,8 @@ public sealed record AgentSettings(
     string? LocalServiceToken,
     string BotClientId)
 {
+    public PlaygroundSettings? Playground { get; init; }
+
     public static AgentSettings Load(IConfiguration configuration)
     {
         string Required(string name) =>
@@ -79,6 +81,9 @@ public sealed record AgentSettings(
             publicUrl,
             local,
             serviceToken,
-            botClientId);
+            botClientId)
+        {
+            Playground = PlaygroundSettings.Load(configuration, local),
+        };
     }
 }

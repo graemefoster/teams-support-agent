@@ -15,7 +15,7 @@ export interface SupportSession {
   sharing: boolean;
   generation: number;
   events: SessionEvent[];
-  pendingCapture?: { id: string; generation: number };
+  pendingCapture?: { id: string; generation: number; pageTextAllowed?: boolean };
   graphPostRequest?: { id: string; status: "pending" | "processing"; expiresAt: number; generation: number };
   graphPostError?: string;
   busy: boolean;
@@ -65,10 +65,13 @@ export class Api {
   }
 }
 
-export async function redeemCompanion(pairingCode: string, signal?: AbortSignal): Promise<SupportSession> {
+export async function redeemCompanion(pairingCode: string, token: string, signal?: AbortSignal): Promise<SupportSession> {
   const response = await fetch("/api/handoff/redeem", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
     body: JSON.stringify({ pairingCode }),
     cache: "no-store",
     credentials: "same-origin",

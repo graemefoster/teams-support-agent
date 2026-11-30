@@ -16,6 +16,10 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         "Shared from the support companion.";
     private const string AnalysisFailureMessage =
         "I couldn't complete that request because the support service encountered an error. Please try again.";
+    private const string CaptureTimeoutMessage =
+        "The screenshot timed out. Make sure the support companion window is open and sharing, then try again.";
+    private const string ContentBlockedMessage =
+        "I couldn't analyse that page because Azure's content safety filter blocked it. Try a different page, or describe the problem in text.";
     private readonly AgentSettings _settings;
     private readonly BrokerClient _broker;
     private readonly SupportModel _model;
@@ -46,7 +50,9 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         }
         var normalized = text.Trim().ToLowerInvariant();
         return normalized.StartsWith("/analyze", StringComparison.Ordinal) ||
+               normalized.StartsWith("/analyse", StringComparison.Ordinal) ||
                normalized.StartsWith("analyze my screen", StringComparison.Ordinal) ||
+               normalized.StartsWith("analyse my screen", StringComparison.Ordinal) ||
                normalized.StartsWith("look at my screen", StringComparison.Ordinal) ||
                normalized.StartsWith("inspect my screen", StringComparison.Ordinal);
     }
@@ -74,7 +80,8 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         string userId;
         try
         {
-            ChannelValidation.ValidateIdentity(activity, _settings.TenantId);
+            ChannelValidation.ValidateIdentity(
+                activity, _settings.TenantId, _settings.Playground?.ServiceUrl);
             if (Action(value) == "analyze")
             {
                 var sessionId = StringProperty(value, "sessionId");
@@ -104,7 +111,8 @@ public sealed partial class ScreenSupportAgent : AgentApplication
                 }
             }
             userId = ChannelValidation.Validate(
-                activity, _settings.TenantId, boundSession);
+                activity, _settings.TenantId, boundSession,
+                _settings.Playground?.ServiceUrl);
         }
         catch (InvalidDataException error)
         {
@@ -167,16 +175,28 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             "conversationReference") ??
             JsonSerializer.SerializeToElement(
                 activity.GetConversationReference(), JsonOptions);
-        var binding = await _broker.PostAsync("/internal/bind", new
+        JsonElement binding;
+        try
         {
-            tenantId = _settings.TenantId,
-            userId,
-            conversationReference,
-            activityId = activity.Id,
-            text,
-            analyze = CaptureRequested(text, value),
-            expectedSessionId = boundSession?.GetProperty("id").GetString(),
-        }, cancellationToken);
+            binding = await _broker.PostAsync("/internal/bind", new
+            {
+                tenantId = _settings.TenantId,
+                userId,
+                conversationReference,
+                activityId = activity.Id,
+                text,
+                analyze = CaptureRequested(text, value),
+                expectedSessionId = boundSession?.GetProperty("id").GetString(),
+            }, cancellationToken);
+        }
+        catch (BrokerException error) when (error.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+        {
+            await turnContext.SendActivityAsync(
+                "The support session is full or the request is too large. " +
+                "Select End session in the companion, then send /share to start a new session.",
+                cancellationToken: cancellationToken);
+            return;
+        }
         if (binding.GetProperty("duplicate").GetBoolean())
         {
             return;
@@ -311,18 +331,28 @@ public sealed partial class ScreenSupportAgent : AgentApplication
                 cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(120));
             var image = providedImage;
+            string? pageText = null;
+            (byte[] Bytes, string ContentType)? overview = null;
             if (command.GetProperty("analyze").GetBoolean() && image is null)
             {
-                image = await _broker.PostBytesAsync(
+                var captured = await _broker.CaptureAsync(
                     $"/internal/sessions/{sessionId}/capture",
                     new { commandId },
                     timeout.Token);
+                image = (captured.Bytes, captured.ContentType);
+                pageText = captured.PageText;
+                if (captured.Overview is not null)
+                {
+                    overview = (captured.Overview, captured.ContentType);
+                }
             }
             var result = await _model.AnswerAsync(
                 command.GetProperty("text").GetString()!,
                 command.GetProperty("history"),
                 image,
-                timeout.Token);
+                timeout.Token,
+                pageText,
+                overview);
             await _broker.PostAsync(
                 $"{path}/complete", new { text = result }, timeout.Token);
             return (result, "done");
@@ -334,10 +364,11 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             if (error is ModelException modelError)
             {
                 _logger.LogError(
-                    "analysis_failed command={Command} kind={Kind} status={Status} request_id={RequestId}",
+                    "analysis_failed command={Command} kind={Kind} status={Status} code={Code} request_id={RequestId}",
                     commandId,
                     error.GetType().Name,
                     modelError.StatusCode,
+                    DiagnosticIdentifier(modelError.ErrorCode),
                     DiagnosticIdentifier(modelError.RequestId));
             }
             else
@@ -346,9 +377,15 @@ public sealed partial class ScreenSupportAgent : AgentApplication
                     "analysis_failed command={Command} kind={Kind}",
                     commandId, error.GetType().Name);
             }
+            var failureMessage = error switch
+            {
+                BrokerException { StatusCode: HttpStatusCode.RequestTimeout } => CaptureTimeoutMessage,
+                ModelException { IsContentFiltered: true } => ContentBlockedMessage,
+                _ => AnalysisFailureMessage,
+            };
             var status = await _broker.TryPostAsync(
                 $"{path}/fail",
-                new { message = AnalysisFailureMessage },
+                new { message = failureMessage },
                 CancellationToken.None);
             if (status is HttpStatusCode.NotFound or HttpStatusCode.Conflict or
                 HttpStatusCode.Gone)
@@ -359,7 +396,7 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             {
                 throw new BrokerException(status);
             }
-            return (AnalysisFailureMessage, "failed");
+            return (failureMessage, "failed");
         }
     }
 

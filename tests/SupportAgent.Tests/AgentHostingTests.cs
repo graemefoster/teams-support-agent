@@ -22,6 +22,7 @@ public sealed class AgentHostingTests : IDisposable
         {
             ["SUPPORT_LOCAL"] = "0",
             ["FOUNDRY_AGENT_SESSION_ID"] = null,
+            ["Playground__Enabled"] = null,
             ["TENANT_ID"] = "11111111-1111-1111-1111-111111111111",
             ["API_CLIENT_ID"] = "22222222-2222-2222-2222-222222222222",
             ["Connections__ServiceConnection__Settings__ClientId"] =
@@ -112,6 +113,57 @@ public sealed class AgentHostingTests : IDisposable
         using var response = await _client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Development", true)]
+    public void PlaygroundRejectsNonDevelopmentOrFoundryHosts(
+        string environment, bool foundry)
+    {
+        ConfigurePlayground();
+        Environment.SetEnvironmentVariable(
+            "FOUNDRY_AGENT_SESSION_ID", foundry ? "test-session" : null);
+        using var factory = _factory.WithWebHostBuilder(builder =>
+            builder.UseEnvironment(environment));
+
+        Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+    }
+
+    [Theory]
+    [InlineData("/api/messages")]
+    [InlineData("/activity/messages")]
+    public async Task PlaygroundStillRequiresChannelAuthentication(string path)
+    {
+        ConfigurePlayground();
+        using var factory = _factory.WithWebHostBuilder(builder =>
+            builder.UseEnvironment("Development"));
+        using var client = factory.CreateClient();
+        using var content = new StringContent(
+            """{"type":"message","text":"hello"}""",
+            System.Text.Encoding.UTF8, "application/json");
+
+        using var response = await client.PostAsync(path, content);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    private void ConfigurePlayground()
+    {
+        foreach (var (key, value) in new Dictionary<string, string>
+        {
+            ["SUPPORT_LOCAL"] = "1",
+            ["LOCAL_SERVICE_TOKEN"] = new('x', 64),
+            ["BROKER_URL"] = "http://127.0.0.1:3000",
+            ["Connections__ServiceConnection__Settings__AuthType"] = "ClientSecret",
+            ["Connections__ServiceConnection__Settings__ClientSecret"] = "test-secret",
+            ["Playground__Enabled"] = "true",
+        })
+        {
+            _originalEnvironment.TryAdd(
+                key, Environment.GetEnvironmentVariable(key));
+            Environment.SetEnvironmentVariable(key, value);
+        }
     }
 
     public void Dispose()

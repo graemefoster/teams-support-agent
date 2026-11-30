@@ -9,6 +9,7 @@ const auth = (): AuthClient => ({
   companion: false,
   signIn: vi.fn(),
   token: vi.fn().mockResolvedValue("test-token"),
+  redeemToken: vi.fn().mockResolvedValue("test-token"),
 });
 
 afterEach(() => vi.unstubAllGlobals());
