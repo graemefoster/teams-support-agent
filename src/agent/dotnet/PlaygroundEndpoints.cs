@@ -27,7 +27,7 @@ public static class PlaygroundEndpoints
             .Validate(options => !options.Enabled || Guid.TryParse(options.UserId, out _),
                 "Playground:UserId must identify the simulated local user.")
             .ValidateOnStart();
-        builder.Services.AddTransient<TeamsSsoValidationMiddleware>();
+        builder.Services.AddTransient<TeamsMessageValidationMiddleware>();
         builder.Services.AddHttpClient("playground-connector");
     }
 
@@ -40,7 +40,7 @@ public static class PlaygroundEndpoints
 
         app.MapPost("/playground/messages", async (
             HttpContext http, AgentSettings settings, IAgent agent,
-            TeamsSsoValidationMiddleware validation, IHttpClientFactory httpClientFactory,
+            TeamsMessageValidationMiddleware validation, IHttpClientFactory httpClientFactory,
             CancellationToken cancellationToken) =>
         {
             if (!IsLocalRequest(http.Request))
@@ -90,26 +90,6 @@ public static class PlaygroundEndpoints
                 });
             }
             var rawConversationId = activity.Conversation.Id;
-            if ((activity.Text ?? "").Trim().ToLowerInvariant() is "/me" or "me" or "/signout" or "signout")
-            {
-                var reply = new Activity
-                {
-                    Type = ActivityTypes.Message,
-                    Text = "Playground uses a simulated local identity. Delegated Graph sign-in must be tested in Teams.",
-                };
-                if (loopbackConnector is not null)
-                {
-                    var connectorAdapter = new PlaygroundAdapter(
-                        httpClientFactory.CreateClient("playground-connector"),
-                        loopbackConnector,
-                        rawConversationId);
-                    await connectorAdapter.SendActivityDirectAsync(reply, cancellationToken);
-                    return Results.Ok();
-                }
-                return Results.Json(new { activities = new[] { reply } },
-                    ProtocolJsonSerializer.SerializationOptions);
-            }
-
             activity.ChannelId = Channels.Msteams;
             activity.ChannelData = new { tenant = new { id = settings.TenantId } };
             activity.From = new ChannelAccount { Id = options.UserId, AadObjectId = options.UserId };

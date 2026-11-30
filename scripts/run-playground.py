@@ -218,7 +218,7 @@ def main():
         wait_ready(playground, f"http://127.0.0.1:{args.playground_port}", log)
         print(f"Playground: http://localhost:{args.playground_port}", flush=True)
         print("Send /share, open the sharing card, start sharing, then send /analyze.", flush=True)
-        print(f"Local simulation only; /me requires Teams. Private logs: {logs}", flush=True)
+        print(f"Local simulation only. Private logs: {logs}", flush=True)
         print("Ctrl+C stops only this stack. Azurite data is discarded on exit.", flush=True)
         while True:
             for process, name, log in children:

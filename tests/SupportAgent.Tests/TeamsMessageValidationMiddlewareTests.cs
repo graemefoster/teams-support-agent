@@ -8,7 +8,7 @@ using TeamsSupport.Agent;
 
 namespace SupportAgent.Tests;
 
-public sealed class TeamsSsoValidationMiddlewareTests
+public sealed class TeamsMessageValidationMiddlewareTests
 {
     private const string TenantId = "tenant";
     private const string UserId = "user";
@@ -17,10 +17,8 @@ public sealed class TeamsSsoValidationMiddlewareTests
 
     [Theory]
     [InlineData(ActivityTypes.Message, null)]
-    [InlineData(ActivityTypes.Invoke, "signin/tokenExchange")]
-    [InlineData(ActivityTypes.Invoke, "signin/verifyState")]
-    [InlineData(ActivityTypes.Event, "tokens/response")]
-    public async Task ValidPersonalMessagesAndOAuthCallbacksRunNext(string type, string? name)
+    [InlineData(ActivityTypes.ConversationUpdate, null)]
+    public async Task ValidPersonalMessagesAndNonMessageActivitiesRunNext(string type, string? name)
     {
         using var http = new HttpClient(new SessionHandler());
         var adapter = new RecordingAdapter();
@@ -44,13 +42,6 @@ public sealed class TeamsSsoValidationMiddlewareTests
     [InlineData(ActivityTypes.Message, null, "user")]
     [InlineData(ActivityTypes.Message, null, "conversation")]
     [InlineData(ActivityTypes.Message, null, "service")]
-    [InlineData(ActivityTypes.Invoke, "signin/tokenExchange", "tenant")]
-    [InlineData(ActivityTypes.Invoke, "signin/tokenExchange", "user")]
-    [InlineData(ActivityTypes.Invoke, "signin/tokenExchange", "conversation")]
-    [InlineData(ActivityTypes.Invoke, "signin/verifyState", "tenant")]
-    [InlineData(ActivityTypes.Invoke, "signin/verifyState", "user")]
-    [InlineData(ActivityTypes.Invoke, "signin/verifyState", "conversation")]
-    [InlineData(ActivityTypes.Event, "tokens/response", "user")]
     public async Task InvalidContextsRejectBeforeNext(string type, string? name, string invalid)
     {
         var activity = CreateActivity(type, name);
@@ -74,16 +65,8 @@ public sealed class TeamsSsoValidationMiddlewareTests
 
         Assert.Equal(0, calls);
         var rejection = Assert.Single(adapter.Sent);
-        if (type == ActivityTypes.Invoke)
-        {
-            Assert.Equal(ActivityTypes.InvokeResponse, rejection.Type);
-            Assert.Equal(403, Assert.IsType<InvokeResponse>(rejection.Value).Status);
-        }
-        else
-        {
-            Assert.Equal(ActivityTypes.Message, rejection.Type);
-            Assert.Contains("signed-in users", rejection.Text);
-        }
+        Assert.Equal(ActivityTypes.Message, rejection.Type);
+        Assert.Contains("signed-in users", rejection.Text);
     }
 
     [Theory]
@@ -137,7 +120,7 @@ public sealed class TeamsSsoValidationMiddlewareTests
     {
         Type = type,
         Name = name,
-        Text = "/me",
+        Text = "/share",
         ChannelId = Channels.Msteams,
         ServiceUrl = "https://smba.trafficmanager.net/amer/",
         From = new ChannelAccount { Id = "teams-user", AadObjectId = UserId },
@@ -150,15 +133,15 @@ public sealed class TeamsSsoValidationMiddlewareTests
         },
     };
 
-    private static TeamsSsoValidationMiddleware CreateMiddleware(HttpClient http)
+    private static TeamsMessageValidationMiddleware CreateMiddleware(HttpClient http)
     {
         var settings = new AgentSettings(
             TenantId, "api", new Uri("http://localhost"),
             new Uri("https://model.example"), "model",
             new Uri("https://companion.example"), true, "test-token", "bot");
-        return new TeamsSsoValidationMiddleware(settings,
+        return new TeamsMessageValidationMiddleware(settings,
             new BrokerClient(http, settings, new UnusedCredential()),
-            NullLogger<TeamsSsoValidationMiddleware>.Instance);
+            NullLogger<TeamsMessageValidationMiddleware>.Instance);
     }
 
     private sealed class RecordingAdapter : ChannelAdapter

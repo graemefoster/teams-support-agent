@@ -100,8 +100,7 @@ before starting again.
 
 This is an explicitly enabled, **single simulated user** test transport, not
 Teams authentication. Playground's displayed persona does not change the
-configured simulated identity. `/me` and delegated Graph sign-in still require
-Teams. `/api/messages` and `/activity/messages` retain their existing JWT rules.
+configured simulated identity. `/api/messages` and `/activity/messages` retain their existing JWT rules.
 The simulation endpoint requires local Development mode and rejects remote,
 forwarded, or non-loopback-origin requests.
 
@@ -228,55 +227,13 @@ Sideload `manifest/manifest.zip` (requires tenant custom app upload permission):
 If **Upload a custom app** is missing or greyed out, custom app upload is
 disabled by tenant policy and requires a Teams admin.
 
-## Bot SSO and delegated Graph
+## Companion tab SSO
 
-The `/me` command uses the Agents SDK's `graph` user-authorization handler to call
-Graph with delegated `User.Read`. Ordinary chat and capture commands do not require
-Graph sign-in. The returned profile must match the Teams sender's Entra object ID;
-tokens are never returned to chat, the companion, or logs. `/signout` clears the
-bot's cached Graph authorization after a completed sign-in.
-
-Reuse the companion API registration for the Azure Bot OAuth connection:
-
-```sh
-python3 scripts/configure-identity.py --app-id <api-app-id> \
-  --url https://<web-host> --bot-client-id <hosted-bot-id>
-python3 scripts/configure-bot-sso.py --subscription <subscription-id> \
-  --resource-group <resource-group> --bot-name <azure-bot-name> \
-  --app-id <api-app-id> --tenant-id <tenant-id> \
-  --resource-uri api://<web-host>/botid-<hosted-bot-id>
-python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
-  --bot-client-id <hosted-bot-id> --api-client-id <api-app-id> \
-  --web-url https://<web-host> --message-url https://<message-host> \
-  --bot-sso --version 2.2.0
-```
-
-An existing matching `AAD v2 with Federated Credentials` connection is preserved
-by the configuration script without requiring an OAuth client secret. Configure
-the SSO app's federated credential to trust Bot Service Token Store and use the
-same unique identifier in the connection. Federation changes the connection's
-client authentication, not the Teams token audience, Graph consent, or agent code.
-See [Bot Service federated user authorization](https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/azure-bot-user-authorization-federated-credentials).
-The broker does not need an OAuth client secret.
-
-For creation of a secret-backed connection, supply `API_CLIENT_SECRET` securely
-to the OAuth configuration script; do not put
-it in command arguments or the agent's settings. The script uses an owner-only
-temporary request file and removes it afterward. The identity script adds the
-Bot Framework OAuth web redirect and `User.Read`, retaining existing Graph
-permissions, scopes, and preauthorized clients. Existing tab resource URIs are
-retained during migration.
-
-Set the broker's `API_RESOURCE_URI` and the AZD environment's corresponding value
-to `api://<web-host>/botid-<hosted-bot-id>`. This URI must match the manifest's
-`webApplicationInfo.resource`, an exposed API identifier URI, and the OAuth
-connection's token exchange URL. `webApplicationInfo.id` remains the API app ID,
-not the hosted bot ID. The package includes `token.botframework.com`.
-
-Deploy the updated agent and upload the new Teams package, then send `/me`.
-The first attempt may require consent or interactive sign-in; tenant policy may
-require administrator approval. A readiness probe cannot verify end-user SSO:
-success is the bot replying with a matching Graph profile in the real Teams chat.
+The Live session tab uses Teams tab SSO with the companion API registration.
+The manifest's `webApplicationInfo.resource` must match an exposed identifier URI
+on that registration and the broker's `API_RESOURCE_URI`. Pass the existing URI
+with `--resource-uri` when repackaging so it is preserved. The bot itself does
+not use user sign-in or Microsoft Graph.
 
 ## Deployment safety
 

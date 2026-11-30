@@ -38,7 +38,6 @@ builder.Services.AddSingleton<TokenCredential>(_ =>
         }));
 builder.Services.AddHttpClient<BrokerClient>();
 builder.Services.AddHttpClient<SupportModel>();
-builder.Services.AddHttpClient<DelegatedGraphClient>();
 builder.Services.AddSingleton<ScreenConversationStore>();
 builder.Services.AddHttpClient<IScreenSpecialistClient, ScreenSpecialistClient>();
 builder.Services.AddSingleton<IChatClient>(services =>
@@ -53,7 +52,7 @@ builder.Services.AddSingleton<IChatClient>(services =>
 builder.Services.AddSingleton<ISupportOrchestrator, MagenticSupportOrchestrator>();
 builder.Services.AddSingleton<IMiddleware[]>(services =>
 [
-    ActivatorUtilities.CreateInstance<TeamsSsoValidationMiddleware>(services),
+    ActivatorUtilities.CreateInstance<TeamsMessageValidationMiddleware>(services),
 ]);
 builder.Services.AddHttpLogging(options =>
 {

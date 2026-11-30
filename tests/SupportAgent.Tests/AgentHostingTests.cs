@@ -63,7 +63,7 @@ public sealed class AgentHostingTests : IDisposable
         using var factory = _factory.WithWebHostBuilder(_ => { });
         using var client = factory.CreateClient();
         using var response = await client.PostAsync(path,
-            System.Net.Http.Json.JsonContent.Create(new { type = "message", text = "/me" }));
+            System.Net.Http.Json.JsonContent.Create(new { type = "message", text = "/share" }));
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
@@ -76,36 +76,6 @@ public sealed class AgentHostingTests : IDisposable
         using var content = new StringContent(
             """{"type":"message","text":"/share"}""",
             System.Text.Encoding.UTF8, "application/json");
-        using var response = await _client.PostAsync(path, content);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Contains(response.Headers.WwwAuthenticate,
-            challenge => challenge.Scheme == "Bearer");
-    }
-
-    [Theory]
-    [InlineData("/activity/messages", "signin/tokenExchange")]
-    [InlineData("/activity/messages", "signin/verifyState")]
-    [InlineData("/api/messages", "signin/tokenExchange")]
-    [InlineData("/api/messages", "signin/verifyState")]
-    public async Task AnonymousSigninCallbacksRequireAuthentication(string path, string name)
-    {
-        using var content = System.Net.Http.Json.JsonContent.Create(new
-        {
-            type = "invoke",
-            name,
-            channelId = "msteams",
-            serviceUrl = "https://smba.trafficmanager.net/amer/",
-            from = new { id = "teams-user", aadObjectId = "user" },
-            conversation = new
-            {
-                id = "conversation",
-                conversationType = "personal",
-                tenantId = "11111111-1111-1111-1111-111111111111",
-            },
-            value = new { id = "exchange", connectionName = "TeamsSso", token = "untrusted" },
-        });
-
         using var response = await _client.PostAsync(path, content);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);

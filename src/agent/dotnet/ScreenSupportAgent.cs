@@ -23,7 +23,6 @@ public sealed partial class ScreenSupportAgent : AgentApplication
     private readonly AgentSettings _settings;
     private readonly BrokerClient _broker;
     private readonly ISupportOrchestrator _orchestrator;
-    private readonly DelegatedGraphClient _graph;
     private readonly ILogger<ScreenSupportAgent> _logger;
 
     public ScreenSupportAgent(
@@ -31,28 +30,13 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         AgentSettings settings,
         BrokerClient broker,
         ISupportOrchestrator orchestrator,
-        DelegatedGraphClient graph,
         ILogger<ScreenSupportAgent> logger) : base(options)
     {
         _settings = settings;
         _broker = broker;
         _orchestrator = orchestrator;
-        _graph = graph;
         _logger = logger;
-        OnMessage("/me", OnMeAsync, autoSignInHandlers: ["graph"]);
-        OnMessage("me", OnMeAsync, autoSignInHandlers: ["graph"]);
-        OnMessage("/signout", OnSignOutAsync);
-        OnMessage("signout", OnSignOutAsync);
         OnActivity(ActivityTypes.Message, OnMessageAsync);
-        UserAuthorization.OnUserSignInFailure(async (
-            context, state, handler, response, initiatingActivity, cancellationToken) =>
-        {
-            _logger.LogWarning("user_signin_failed handler={Handler} cause={Cause}",
-                handler, response.Cause);
-            await context.SendActivityAsync(
-                "Graph sign-in failed. Send /signout, then /me to retry. Your tenant may require administrator consent.",
-                cancellationToken: cancellationToken);
-        });
         OnTurnError(OnErrorAsync);
     }
 
@@ -83,39 +67,6 @@ public sealed partial class ScreenSupportAgent : AgentApplication
 
     public static Uri CompanionLink(Uri publicUrl, string pairingCode) =>
         new(publicUrl, $"/#pair={Uri.EscapeDataString(pairingCode)}");
-
-    private async Task OnSignOutAsync(
-        ITurnContext context, ITurnState state, CancellationToken cancellationToken)
-    {
-        ChannelValidation.Validate(context.Activity, _settings.TenantId);
-        await UserAuthorization.SignOutUserAsync(
-            context, state, "graph", cancellationToken: cancellationToken);
-        await context.SendActivityAsync(
-            "Graph sign-in cleared. Send /me to sign in again.",
-            cancellationToken: cancellationToken);
-    }
-
-    private async Task OnMeAsync(
-        ITurnContext context, ITurnState state, CancellationToken cancellationToken)
-    {
-        var userId = ChannelValidation.Validate(context.Activity, _settings.TenantId);
-        var token = await UserAuthorization.GetTurnTokenAsync(
-            context, "graph", cancellationToken: cancellationToken);
-        try
-        {
-            var profile = await _graph.GetProfileAsync(token, userId, cancellationToken);
-            await context.SendActivityAsync(
-                $"Delegated Graph access confirmed. Signed in as {profile.DisplayName}.",
-                cancellationToken: cancellationToken);
-        }
-        catch (Exception error) when (error is HttpRequestException or InvalidDataException or JsonException)
-        {
-            _logger.LogWarning("graph_profile_failed kind={Kind}", error.GetType().Name);
-            await context.SendActivityAsync(
-                "I couldn't read a matching Graph profile. Send /signout, then /me to retry with your Teams account.",
-                cancellationToken: cancellationToken);
-        }
-    }
 
     private async Task OnMessageAsync(
         ITurnContext turnContext,

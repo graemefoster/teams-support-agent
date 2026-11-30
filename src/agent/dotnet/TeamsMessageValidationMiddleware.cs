@@ -6,9 +6,9 @@ using IMiddleware = Microsoft.Agents.Builder.IMiddleware;
 
 namespace TeamsSupport.Agent;
 
-public sealed class TeamsSsoValidationMiddleware(
+public sealed class TeamsMessageValidationMiddleware(
     AgentSettings settings, BrokerClient broker,
-    ILogger<TeamsSsoValidationMiddleware> logger) : IMiddleware
+    ILogger<TeamsMessageValidationMiddleware> logger) : IMiddleware
 {
     public async Task OnTurnAsync(
         ITurnContext context, NextDelegate next, CancellationToken cancellationToken)
@@ -22,8 +22,7 @@ public sealed class TeamsSsoValidationMiddleware(
                 activity.Conversation?.ConversationType,
                 !string.IsNullOrEmpty(activity.From?.AadObjectId));
         }
-        if (activity.Type != ActivityTypes.Message &&
-            activity.Name is not ("signin/tokenExchange" or "signin/verifyState" or "tokens/response"))
+        if (activity.Type != ActivityTypes.Message)
         {
             await next(cancellationToken);
             return;
@@ -52,21 +51,10 @@ public sealed class TeamsSsoValidationMiddleware(
         catch (Exception error) when (error is InvalidDataException ||
             error is BrokerException { StatusCode: HttpStatusCode.NotFound })
         {
-            logger.LogWarning("sso_context_rejected kind={Kind}", error.GetType().Name);
-            if (activity.Type == ActivityTypes.Invoke)
-            {
-                await context.SendActivityAsync(new Activity
-                {
-                    Type = ActivityTypes.InvokeResponse,
-                    Value = new InvokeResponse { Status = 403 },
-                }, cancellationToken);
-            }
-            else
-            {
-                await context.SendActivityAsync(
-                    "This app supports signed-in users in this tenant's personal Teams chats. Send /share for a fresh sharing card.",
-                    cancellationToken: cancellationToken);
-            }
+            logger.LogWarning("teams_context_rejected kind={Kind}", error.GetType().Name);
+            await context.SendActivityAsync(
+                "This app supports signed-in users in this tenant's personal Teams chats. Send /share for a fresh sharing card.",
+                cancellationToken: cancellationToken);
             return;
         }
         await next(cancellationToken);

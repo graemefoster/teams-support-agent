@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--message-url", required=True)
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--output", default="manifest/manifest.zip")
-    parser.add_argument("--bot-sso", action="store_true")
+    parser.add_argument("--resource-uri", help="Existing companion API identifier URI to keep.")
     args = parser.parse_args()
 
     teams_app_id = str(UUID(args.teams_app_id))
@@ -41,8 +41,8 @@ def main():
         if api_client_id == bot_client_id
         else f"api://{web.hostname}/{api_client_id}"
     )
-    if args.bot_sso:
-        resource_uri = f"api://{web.hostname}/botid-{bot_client_id}"
+    if args.resource_uri:
+        resource_uri = args.resource_uri
     web_url = args.web_url.rstrip("/")
 
     manifest = {
@@ -78,8 +78,8 @@ def main():
             "commandLists": [{
                 "scopes": ["personal"],
                 "commands": [
-                    {"title": "me", "description": "Sign in and read your Microsoft Graph profile"},
-                    {"title": "signout", "description": "Clear the bot's Graph sign-in"},
+                    {"title": "share", "description": "Open the screen-sharing companion"},
+                    {"title": "analyze", "description": "Analyse the shared screen"},
                 ],
             }],
         }],
@@ -106,7 +106,7 @@ def main():
             },
         ],
         "permissions": ["identity"],
-        "validDomains": [web.hostname, message.hostname, "*.botframework.com", "token.botframework.com"],
+        "validDomains": [web.hostname, message.hostname, "*.botframework.com"],
         "webApplicationInfo": {"id": api_client_id, "resource": resource_uri},
         "defaultInstallScope": "personal",
     }

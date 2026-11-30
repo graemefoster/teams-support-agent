@@ -144,19 +144,6 @@ public sealed class PlaygroundTests : IDisposable
         Assert.Empty(agent.Activities);
     }
 
-    [Fact]
-    public async Task DelegatedSignInCannotRunWithTheSimulatedIdentity()
-    {
-        var agent = new ProbeAgent();
-        using var factory = Factory(agent);
-        using var client = factory.CreateClient();
-        using var response = await client.PostAsync("/playground/messages", Message(text: "/me"));
-
-        response.EnsureSuccessStatusCode();
-        Assert.Contains("must be tested in Teams", await response.Content.ReadAsStringAsync());
-        Assert.Empty(agent.Activities);
-    }
-
     [Theory]
     [InlineData("installationUpdate")]
     [InlineData("conversationUpdate")]
