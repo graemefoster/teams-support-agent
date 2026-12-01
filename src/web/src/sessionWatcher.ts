@@ -10,6 +10,8 @@ export const REPEAT_DELAY_MS = 1000;
 export interface SessionListener {
   /** The current local mutation revision; responses begun at an older revision are stale. */
   revision(): number;
+  /** The session this page last saw, from a poll or a local mutation. */
+  lastSeen(): SupportSession | null;
   /** A response arrived, so the broker is reachable. */
   onConnected(): void;
   /** A fresh session snapshot that is not older than the latest local mutation. */
@@ -35,23 +37,29 @@ export function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** The long-poll path, telling the broker which generation and sharing state this page already has. */
+export function captureRequestPath(seen: SupportSession): string {
+  return `/capture-request?generation=${seen.generation}&sharing=${seen.sharing}`;
+}
+
 /**
- * Loads the session once, then long-polls `/capture-request` until aborted, the
+ * Loads the session once, then long-polls `/capture-request` with the last-seen state until aborted, the
  * session disappears, or sign-in expires. Each response immediately re-issues the poll;
  * a response begun before a local mutation is discarded and replaced by a fresh snapshot.
  */
 export async function watchSupportSession(listener: SessionListener, signal: AbortSignal): Promise<void> {
-  let path = "/session";
+  let snapshot = true;
   let lastPendingId: string | undefined;
   while (!signal.aborted) {
     const revision = listener.revision();
+    const seen = listener.lastSeen();
+    const path = snapshot || !seen ? "/session" : captureRequestPath(seen);
     try {
       const next = await apiRequest<SupportSession>(path, { signal });
       if (signal.aborted) return;
       listener.onConnected();
-      const stale = listener.revision() !== revision;
-      path = stale ? "/session" : "/capture-request";
-      if (!next || stale) continue;
+      snapshot = listener.revision() !== revision;
+      if (!next || snapshot) continue;
       listener.onSession(next);
       const repeated = next.pendingCapture !== undefined && next.pendingCapture.id === lastPendingId;
       lastPendingId = next.pendingCapture?.id;

@@ -18,6 +18,7 @@ function recordingListener(revision = () => 0): SessionListener & { sessions: Su
   const calls: string[] = [];
   return {
     sessions, calls, revision,
+    lastSeen: () => sessions.at(-1) ?? null,
     onConnected: () => calls.push("connected"),
     onSession: next => { sessions.push(next); calls.push("session"); },
     onMissing: () => calls.push("missing"),
@@ -52,8 +53,8 @@ it("loads the session once, then re-issues the capture-request long poll after e
   abort.abort();
   await watching;
 
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
-    ["/api/session", "/api/capture-request", "/api/capture-request", "/api/capture-request"]);
+  const poll = "/api/capture-request?generation=1&sharing=true";
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/session", poll, poll, poll]);
   expect(listener.sessions).toEqual([session(), pending]);
 });
 
@@ -75,7 +76,24 @@ it("replaces responses begun before a local mutation with a fresh snapshot", asy
   await watching;
 
   expect(listener.sessions).toEqual([session()]);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/session", "/api/capture-request", "/api/session"]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+    ["/api/session", "/api/capture-request?generation=1&sharing=true", "/api/session"]);
+});
+
+it("reports the last-seen generation and sharing state on each long poll", async () => {
+  const fetch = queueResponses([json(session()), json(session({ sharing: false, generation: 3 }))]);
+  const listener = recordingListener();
+  const abort = new AbortController();
+  const watching = watchSupportSession(listener, abort.signal);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  abort.abort();
+  await watching;
+
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/session",
+    "/api/capture-request?generation=1&sharing=true",
+    "/api/capture-request?generation=3&sharing=false",
+  ]);
 });
 
 it.each([[401, "signed-out"], [404, "missing"]])("stops watching on %s", async (code, outcome) => {

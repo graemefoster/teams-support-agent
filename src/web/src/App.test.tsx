@@ -89,7 +89,7 @@ function longPoll(signal: AbortSignal | null | undefined): Promise<Response> {
 /** A fake broker that serves the session, capture requests, sharing changes, and uploads. */
 const fetchBroker = vi.fn(async (url: string, init: RequestInit) => {
   if (url === "/api/session") return reply(broker.session);
-  if (url === "/api/capture-request") return longPoll(init.signal);
+  if (url.startsWith("/api/capture-request?")) return longPoll(init.signal);
   if (url === "/api/sharing") {
     await broker.sharingHold;
     const sharing = JSON.parse(String(init.body)).sharing as boolean;
@@ -238,8 +238,10 @@ it("keeps long-polling after a timeout and uploads a frame when a capture is req
   })];
   const html = renderToStaticMarkup(await settle());
 
-  const polls = fetchBroker.mock.calls.filter(([url]) => url === "/api/capture-request");
+  const polls = fetchBroker.mock.calls.map(([url]) => url).filter(url => url.startsWith("/api/capture-request?"));
   expect(polls.length).toBeGreaterThanOrEqual(3);
+  expect(polls[0]).toBe("/api/capture-request?generation=1&sharing=false");
+  expect(polls.at(-1)).toBe("/api/capture-request?generation=2&sharing=true");
   const frames = broker.uploads.filter(({ url }) => url.startsWith("/api/frames/"));
   expect(frames).toHaveLength(1);
   const [upload] = frames;

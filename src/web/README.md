@@ -32,8 +32,9 @@ session) shows a Sign in link to `/.auth/login/aad?post_login_redirect_uri=/`.
 
 The page loads `GET /api/session` once. A 404 means the user has no support session
 yet: send `/share` to the bot in Teams, then refresh. While the session is live the
-page long-polls `GET /api/capture-request` (204 after up to 30 seconds with no
-change), re-issuing it immediately and backing off for a few seconds after network
+page long-polls `GET /api/capture-request?generation={n}&sharing={bool}` with
+the last-seen state (200 at once on a pending capture or a difference, otherwise
+204 after up to 30 seconds), re-issuing it immediately and backing off for a few seconds after network
 errors. A response begun before a local sharing change is discarded and replaced
 by a fresh `/api/session` snapshot. When a capture is pending for the generation
 this window shares, the page captures and uploads one frame. There is no transcript;

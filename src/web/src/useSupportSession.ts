@@ -28,15 +28,23 @@ export function useSupportSession(): SupportSessionState {
   const [attempt, setAttempt] = useState(0);
   const revision = useRef(0);
   const watcher = useRef<AbortController | null>(null);
+  const lastSeen = useRef<SupportSession | null>(null);
+
+  /** Records and shows the latest known session. */
+  function showSession(next: SupportSession | null) {
+    lastSeen.current = next;
+    setSession(next);
+  }
 
   useEffect(() => {
     const abort = new AbortController();
     watcher.current = abort;
     void watchSupportSession({
       revision: () => revision.current,
+      lastSeen: () => lastSeen.current,
       onConnected: () => setConnection("connected"),
-      onSession: setSession,
-      onMissing: () => { setSession(null); setConnection("no-session"); },
+      onSession: showSession,
+      onMissing: () => { showSession(null); setConnection("no-session"); },
       onSignedOut: () => setConnection("signed-out"),
       onDisconnected: () => setConnection("disconnected"),
     }, abort.signal);
@@ -55,13 +63,13 @@ export function useSupportSession(): SupportSessionState {
     connection,
     applySession(next) {
       revision.current++;
-      setSession(next);
+      showSession(next);
     },
     invalidate() { revision.current++; },
     signOut() { stopWatching("signed-out"); },
     end() {
       stopWatching("ended");
-      setSession(null);
+      showSession(null);
     },
     retry() {
       setConnection("connecting");
