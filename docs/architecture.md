@@ -3,7 +3,11 @@
 ![Teams support architecture](architecture.png)
 
 `N#` marks a node and `F#` a flow; both are keyed to the tables below. Edit the
-[draw.io source](architecture.drawio) and re-export the PNG when this changes. Where every piece of
+[draw.io source](architecture.drawio) and re-export the PNG when this changes.
+
+**Networking is simplified.** No VNet or private endpoints are drawn. App Service, Storage, API
+Management and Foundry can all be reached over private endpoints; in this deployment only the
+broker → storage path uses them (see [Not managed by this repo's Bicep](#not-managed-by-this-repos-bicep)). Where every piece of
 data is stored, and for how long, is in [Where data is persisted](data-and-telemetry.md).
 
 The orchestrator is a Microsoft Agent Framework **Magentic** workflow: a `SupportManager`
@@ -22,14 +26,13 @@ never enter the orchestrator's transcript.
 | N5 | Entra ID | – | Microsoft Entra | API app registration (`API_CLIENT_ID`) |
 | N6 | Azure Bot | Bot app ID = orchestrator MI (`msaAppType=UserAssignedMSI`) | Azure Bot Service (F0): registration only (bot ID, messaging endpoint, Teams channel); no traffic passes through it | None |
 | N7 | Orchestrator (`src/agent/dotnet`) | User-assigned MI `teams-support-orchestrator` | App Service `teams-support-orch-*`, .NET 10 | Memory only; session state is in the broker |
-| N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N10) |
-| N9 | Private endpoints | – | `pe-storage-table`, `pe-storage-blob` in `vnet-teams-support` | – |
-| N10 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
-| N11 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
-| N12 | `gpt-5.4` | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
-| N13 | AI Gateway | Gateway MI | API Management (resource group `publicfoundry`), MCP API | Own App Insights |
-| N14 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
-| N15 | Log Analytics `log-teams-support-*` | – | Workspace behind N14 | 30 days |
+| N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N9) |
+| N9 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
+| N10 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
+| N11 | `gpt-5.4` | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
+| N12 | AI Gateway | Gateway MI | API Management (resource group `publicfoundry`), MCP API | Own App Insights |
+| N13 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
+| N14 | Log Analytics `log-teams-support-*` | – | Workspace behind N13 | 30 days |
 
 ## Flows
 
@@ -47,11 +50,10 @@ never enter the orchestrator's transcript.
 | F10 | Companion → Entra | OpenID Connect (Easy Auth redirect) | User sign-in | Tenant of the API app registration (v2 issuer) | Easy Auth session |
 | F11 | Companion → broker `/api/*` | HTTPS, same origin | Easy Auth session cookie; broker reads `X-MS-CLIENT-PRINCIPAL` | Signed-in user of `TENANT_ID`; owner = `tid` + `oid`; POSTs need `X-Requested-With` | Session status, sharing flag, capture long poll, frame uploads; never the transcript |
 | F12 | Extension ↔ companion | `window.postMessage` via content-script bridge | Extension accepts only the companion origin the user connected | Only the tab the user chose, on allow-listed hosts | Tab screenshot, overview, page text (Markdown) |
-| F13 | Broker → private endpoints | HTTPS over VNet integration | Broker MI | – | Table and Blob requests |
-| F14 | Private endpoints → storage | Private Link | Broker MI | **Storage Table / Blob Data Contributor** | Session rows, frames |
-| F15 | Orchestrator, broker → App Insights | Azure Monitor OpenTelemetry | Each app's MI | **Monitoring Metrics Publisher** | Requests, dependencies, logs (no message text or screenshots) |
-| F16 | Specialist → App Insights | OpenTelemetry via the Foundry project's App Insights connection | Project MI | **Monitoring Metrics Publisher** | Traces including gen-AI message content |
-| F17 | App Insights → Log Analytics | Workspace-based component | – | Azure RBAC for readers | All telemetry |
+| F13 | Broker → storage | HTTPS (private endpoints in this deployment) | Broker MI | **Storage Table / Blob Data Contributor** | Session rows, frames |
+| F14 | Orchestrator, broker → App Insights | Azure Monitor OpenTelemetry | Each app's MI | **Monitoring Metrics Publisher** | Requests, dependencies, logs (no message text or screenshots) |
+| F15 | Specialist → App Insights | OpenTelemetry via the Foundry project's App Insights connection | Project MI | **Monitoring Metrics Publisher** | Traces including gen-AI message content |
+| F16 | App Insights → Log Analytics | Workspace-based component | – | Azure RBAC for readers | All telemetry |
 
 ## How a request flows
 
@@ -67,7 +69,7 @@ never enter the orchestrator's transcript.
 5. The specialist calls `capture_shared_screen` (F7, F8). The broker records a pending capture;
    the companion, long-polling `GET /api/capture-request` (F11), uploads a fresh frame to
    `/api/frames/{id}` or `/api/pageframes/{id}`. The broker validates it, stores it briefly in
-   Blob (F13, F14), returns it in the MCP result and deletes it.
+   Blob (F13), returns it in the MCP result and deletes it.
 6. The specialist answers with `gpt-5.4` (F9). The orchestrator completes the command and replies
    in the original conversation (F3), subject to the delivery fence: stale or stopped commands are
    not delivered.
