@@ -26,6 +26,39 @@ resource webAppRuntime 'Microsoft.Web/sites/config@2023-12-01' = {
   }
 }
 
+// Entra sign-in gates the companion page. /api and /internal authenticate in the app
+// (Teams/MSAL bearer, companion cookie or managed identity), so Easy Auth excludes them.
+resource webAppAuth 'Microsoft.Web/sites/config@2023-12-01' = if (!empty(apiClientId)) {
+  parent: webApp
+  name: 'authsettingsV2'
+  properties: {
+    platform: { enabled: true }
+    globalValidation: {
+      requireAuthentication: true
+      unauthenticatedClientAction: 'RedirectToLoginPage'
+      redirectToProvider: 'azureactivedirectory'
+      excludedPaths: [ '/api/*', '/internal/*', '/healthz' ]
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        enabled: true
+        registration: {
+          clientId: apiClientId
+          openIdIssuer: '${environment().authentication.loginEndpoint}${tenant().tenantId}/v2.0'
+        }
+        validation: {
+          allowedAudiences: [ apiClientId ]
+        }
+      }
+    }
+    login: {
+      preserveUrlFragmentsForLogins: true
+      tokenStore: { enabled: false }
+    }
+    httpSettings: { requireHttps: true }
+  }
+}
+
 resource foundry 'Microsoft.CognitiveServices/accounts@2023-05-01' existing = {
   name: foundryAccountName
 }

@@ -15,7 +15,7 @@
   },
   "description": {
     "short": "On-demand screen-aware support in Teams.",
-    "full": "Chat with the support bot and use the Live session tab for the read-only transcript. Open the browser companion to explicitly share a screen. The bot provides guidance only and cannot control your desktop."
+    "full": "Chat with the support bot. Use /share to open the browser companion and explicitly share a screen. The bot provides guidance only and cannot control your desktop."
   },
   "icons": {
     "outline": "outline.png",
@@ -49,15 +49,6 @@
       "scopes": [
         "personal"
       ]
-    },
-    {
-      "entityId": "livesession",
-      "name": "Live session",
-      "contentUrl": "https://support.example.com/",
-      "websiteUrl": "https://support.example.com/",
-      "scopes": [
-        "personal"
-      ]
     }
   ],
   "permissions": [
@@ -66,8 +57,7 @@
   "validDomains": [
     "support.example.com",
     "agent.example.com",
-    "*.botframework.com",
-    "token.botframework.com"
+    "*.botframework.com"
   ],
   "webApplicationInfo": {
     "id": "33333333-3333-4333-8333-333333333333",

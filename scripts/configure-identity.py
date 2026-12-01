@@ -57,10 +57,20 @@ def main():
     spa_redirect = args.url.rstrip("/") + "/"
     if spa_redirect not in spa_redirects:
         spa_redirects.append(spa_redirect)
+    web = app.get("web") or {}
+    easy_auth_redirect = args.url.rstrip("/") + "/.auth/login/aad/callback"
+    web_redirects = [uri for uri in web.get("redirectUris") or [] if "token.botframework.com" not in uri]
+    if easy_auth_redirect not in web_redirects:
+        web_redirects.append(easy_auth_redirect)
     body = {
         "identifierUris": identifier_uris,
         "api": api,
         "spa": {**spa, "redirectUris": spa_redirects},
+        # App Service Easy Auth signs the companion page in with an ID token (no client secret).
+        "web": {
+            "redirectUris": web_redirects,
+            "implicitGrantSettings": {"enableIdTokenIssuance": True},
+        },
     }
     patch(app["id"], body)
     authorized_clients = api.get("preAuthorizedApplications") or []
@@ -75,7 +85,7 @@ def main():
     principals = az("ad", "sp", "list", "--filter", f"appId eq '{args.app_id}'")
     if not principals:
         az("ad", "sp", "create", "--id", args.app_id)
-    print(f"Configured browser/Teams tab SSO for {resource_uri}.")
+    print(f"Configured companion sign-in and Easy Auth redirect for {resource_uri}.")
 
 
 if __name__ == "__main__":

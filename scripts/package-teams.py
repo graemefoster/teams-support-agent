@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--output", default="manifest/manifest.zip")
     parser.add_argument("--resource-uri", help="Existing companion API identifier URI to keep.")
+    parser.add_argument("--name", default="Teams Support", help="Display name shown in Teams.")
     args = parser.parse_args()
 
     teams_app_id = str(UUID(args.teams_app_id))
@@ -57,14 +58,14 @@ def main():
             "termsOfUseUrl": f"{web_url}/terms.html",
         },
         "name": {
-            "short": "Teams Support",
-            "full": "Teams Support",
+            "short": args.name,
+            "full": args.name,
         },
         "description": {
             "short": "On-demand screen-aware support in Teams.",
             "full": (
-                "Chat with the support bot and use the Live session tab for the read-only transcript. "
-                "Open the browser companion to explicitly share a screen. The bot provides guidance "
+                "Chat with the support bot. Use /share to open the browser companion to "
+                "explicitly share a screen. The bot provides guidance "
                 "only and cannot control your desktop."
             ),
         },
@@ -97,13 +98,6 @@ def main():
         },
         "staticTabs": [
             {"entityId": "conversations", "scopes": ["personal"]},
-            {
-                "entityId": "livesession",
-                "name": "Live session",
-                "contentUrl": f"{web_url}/",
-                "websiteUrl": f"{web_url}/",
-                "scopes": ["personal"],
-            },
         ],
         "permissions": ["identity"],
         "validDomains": [web.hostname, message.hostname, "*.botframework.com"],
