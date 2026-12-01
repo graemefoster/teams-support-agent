@@ -28,6 +28,31 @@ Deleting the relay Blob does not prove the screenshot is gone everywhere.
 Agent-session serialization and model-provider retention must be assessed
 separately.
 
+## Capture method comparison
+
+Each option is a column. "Built" columns describe this repo's code; the others
+describe what the platform API allows.
+
+| | Screen share in the companion (`getDisplayMedia`, tab only) | Extension with `chrome.debugger` | Extension with `tabs.captureVisibleTab` | Native client application |
+|---|---|---|---|---|
+| Built in this repo | Yes | Yes (current) | No | No |
+| Screenshot of what the user can see (viewport) | Yes | Yes | Yes | Yes |
+| Screenshot of the full page beyond the viewport | No | Yes, a downscaled full-page overview | No | No |
+| Page text | No | Yes, up to 20,000 characters | Possible with an extra scripting permission | No; would need accessibility APIs or OCR |
+| Page URL | No | Yes | Yes | No; window title only |
+| Captures a tab the user isn't looking at | Yes, the shared tab keeps streaming | Yes; if the browser has frozen the tab, it is briefly brought to the front | No, only the active tab of the focused window | Any window that isn't minimised |
+| Other applications or the desktop | No (restricted to browser tabs by design) | No | No | Yes |
+| Image size | Up to 1,024 px longest edge | Up to 1,900 px longest edge, at device resolution | Device resolution of the visible area | Native resolution |
+| Restricted to approved sites | No; any tab the user picks | Yes, allow-listed HTTPS sites | Possible | Possible, by window or app |
+| What the user does | Picks the tab once when sharing starts | Pairs the extension and picks the page once | Same as the `chrome.debugger` extension | Grants OS screen-recording permission once, then picks a window |
+| Install required | None | Extension | Extension | Desktop app deployed by IT |
+| What the user sees while capturing | Browser's sharing indicator | "Started debugging this browser" banner on each capture | Nothing | OS screen-recording indicator |
+| Companion page must stay open | Yes | Yes, it relays uploads | Yes | No, with the outbound-only design |
+| Listens for requests from other sites | No | No | No | Only if built as a localhost listener |
+| Likelihood of being blocked by central policy | Low to medium | High | Medium | Low once IT deploys it |
+
+Admin policy and request-handling details for each method follow below.
+
 ## Capture method and central admin policy
 
 Each capture method can be blocked by browser or device policy that the
