@@ -80,7 +80,9 @@ resource model 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
   name: 'gpt-5.4'
   sku: {
     name: 'GlobalStandard'
-    capacity: 10
+    // Thousands of tokens per minute. One Teams turn uses ~20K tokens across the
+    // orchestrator and specialist; 10 throttled back-to-back turns.
+    capacity: 150
   }
   properties: {
     model: {
