@@ -13,7 +13,7 @@ data is stored, and for how long, is in [Where data is persisted](data-and-telem
 **AI Gateway recommended.** The diagram shows what this repo deploys: the specialist calls the
 broker's MCP endpoint directly (F7). Best practice is to put an AI Gateway (API Management) between
 them. It adds a policy layer for non-functional requirements (rate limits, quotas, logging, header
-and token checks) and plugs into Microsoft 365 tooling. To use one, set `MCP_ENDPOINT` on the
+and token checks). To use one, set `MCP_ENDPOINT` on the
 specialist to the gateway's MCP URL and pass the gateway's managed identity as
 `aiGatewayPrincipalId`. The gateway itself is not in this repo's Bicep.
 
