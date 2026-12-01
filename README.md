@@ -90,7 +90,7 @@ brand-new environment, deploy `infra/foundation.bicep` first (`az deployment sub
 `create`) and copy its outputs into the azd environment.
 
 Not in Bicep, so create these separately: the VNet, private endpoints and DNS for storage, the
-broker's VNet integration and the AI Gateway MCP API. See [Architecture](docs/architecture.md#not-managed-by-this-repos-bicep).
+broker's VNet integration and, if used, the AI Gateway MCP API in front of the broker. See [Architecture](docs/architecture.md#not-managed-by-this-repos-bicep).
 Do not run `azd down` against a shared resource group.
 
 ### Entra and Teams package

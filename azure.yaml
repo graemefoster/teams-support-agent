@@ -21,7 +21,7 @@ services:
     kind: hosted
     name: teams-support-screen-specialist
     displayName: Teams Support Screen Specialist
-    description: Captures authorized screenshots via AI Gateway MCP and analyzes them with vision models.
+    description: Captures authorized screenshots via the broker MCP endpoint and analyzes them with vision models.
     codeConfiguration:
       runtime: dotnet_10
       entryPoint: ScreenSpecialist.dll
