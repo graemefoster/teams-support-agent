@@ -28,3 +28,7 @@
 - Verify changes with focused tests, including hosting, routing, and
   authentication boundaries when those are affected. A healthy process or active
   Foundry session does not prove that a Teams message received a reply.
+- This code is read by customers. Prefer short, single-purpose methods with
+  descriptive names and an XML doc comment (`///`, or JSDoc in TypeScript)
+  explaining intent over long methods. Avoid inline `//` comments: extract a
+  well-named method instead.

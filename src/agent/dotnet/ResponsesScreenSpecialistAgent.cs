@@ -5,6 +5,10 @@ using Microsoft.Extensions.AI;
 
 namespace TeamsSupport.Agent;
 
+/// <summary>
+/// Per-turn capture consent: when the user authorized a capture for this turn, exactly
+/// one specialist call may consume it.
+/// </summary>
 public sealed class TurnCaptureContext(string sessionId, string commandId, bool captureAuthorized)
 {
     private int _captureConsumed;
@@ -12,10 +16,15 @@ public sealed class TurnCaptureContext(string sessionId, string commandId, bool 
     public string SessionId { get; } = sessionId;
     public string CommandId { get; } = commandId;
 
+    /// <summary>Returns true once, for the first caller, when capture was authorized for this turn.</summary>
     public bool TryConsumeCaptureAuthorization() =>
         captureAuthorized && Interlocked.Exchange(ref _captureConsumed, 1) == 0;
 }
 
+/// <summary>
+/// Magentic workflow participant that forwards the latest instruction to the Foundry
+/// screen specialist, consuming the turn's capture consent at most once.
+/// </summary>
 public sealed class ResponsesScreenSpecialistAgent(
     IScreenSpecialistClient client,
     TurnCaptureContext captureContext,
@@ -44,6 +53,7 @@ public sealed class ResponsesScreenSpecialistAgent(
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<AgentSession>(new SpecialistAgentSession());
 
+    /// <summary>Calls the specialist and returns its full reply as one assistant message.</summary>
     protected override async Task<AgentResponse> RunCoreAsync(
         IEnumerable<ChatMessage> messages,
         AgentSession? session = null,
@@ -66,6 +76,7 @@ public sealed class ResponsesScreenSpecialistAgent(
         return new AgentResponse(assistantMessage);
     }
 
+    /// <summary>Streams the specialist's reply, forwarding its status updates as progress.</summary>
     protected override async IAsyncEnumerable<AgentResponseUpdate> RunCoreStreamingAsync(
         IEnumerable<ChatMessage> messages,
         AgentSession? session = null,
@@ -96,9 +107,12 @@ public sealed class ResponsesScreenSpecialistAgent(
         }
     }
 
+    /// <summary>
+    /// Forwards only the text of the latest non-empty manager/user instruction, with a
+    /// default instruction when there is none.
+    /// </summary>
     private static string BuildPrompt(IEnumerable<ChatMessage> messages)
     {
-        // Forward only text content from the latest manager/user instruction to the specialist.
         var lastText = messages
             .Select(m => m.Text?.Trim())
             .LastOrDefault(t => !string.IsNullOrWhiteSpace(t));

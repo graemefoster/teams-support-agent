@@ -5,6 +5,10 @@ using Microsoft.Extensions.AI;
 
 namespace TeamsSupport.ScreenSpecialist;
 
+/// <summary>
+/// Screen specialist agent: wraps the chat agent and, for turns carrying capture consent,
+/// attaches a fresh screenshot of the user's shared tab to the model input.
+/// </summary>
 public sealed class ScreenSpecialistAgent(
     AIAgent innerAgent,
     IScreenCaptureClient captureClient,
@@ -43,6 +47,10 @@ public sealed class ScreenSpecialistAgent(
         Never invent evidence or claim you performed an action on the user's device.
         """;
 
+    /// <summary>
+    /// Runs a non-streaming turn, attaching an authorized screen capture to the latest user
+    /// message first and logging any non-cancellation failure before rethrowing it.
+    /// </summary>
     protected override async Task<AgentResponse> RunCoreAsync(
         IEnumerable<ChatMessage> messages,
         AgentSession? session = null,
@@ -59,21 +67,42 @@ public sealed class ScreenSpecialistAgent(
             logger.LogError(
                 "screen_specialist_run_failed kind={Kind} status={Status}",
                 error.GetType().Name,
-                error is System.ClientModel.ClientResultException cre ? cre.Status : 0);
+                StatusOf(error));
             throw;
         }
     }
 
+    /// <summary>
+    /// Runs a streaming turn, attaching an authorized screen capture before the model call and
+    /// logging capture and stream failures separately so each stage is diagnosable.
+    /// </summary>
     protected override async IAsyncEnumerable<AgentResponseUpdate> RunCoreStreamingAsync(
         IEnumerable<ChatMessage> messages,
         AgentSession? session = null,
         AgentRunOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<ChatMessage> enriched;
+        var enriched = await AttachCaptureForStreamingAsync(messages, cancellationToken);
+
+        await using var enumerator = base
+            .RunCoreStreamingAsync(enriched, session, options, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+        while (await MoveNextLoggingFailuresAsync(enumerator))
+        {
+            yield return enumerator.Current;
+        }
+    }
+
+    /// <summary>
+    /// Attaches the authorized capture for a streaming turn, logging capture failures.
+    /// </summary>
+    private async Task<IReadOnlyList<ChatMessage>> AttachCaptureForStreamingAsync(
+        IEnumerable<ChatMessage> messages,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            enriched = await AttachAuthorizedCaptureAsync(messages, cancellationToken);
+            return await AttachAuthorizedCaptureAsync(messages, cancellationToken);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -82,37 +111,38 @@ public sealed class ScreenSpecialistAgent(
                 error.GetType().Name);
             throw;
         }
+    }
 
-        IAsyncEnumerator<AgentResponseUpdate> enumerator =
-            base.RunCoreStreamingAsync(enriched, session, options, cancellationToken)
-                .GetAsyncEnumerator(cancellationToken);
-        await using (enumerator)
+    /// <summary>
+    /// Advances the model's update stream, logging any non-cancellation failure before rethrowing it.
+    /// </summary>
+    private async Task<bool> MoveNextLoggingFailuresAsync(IAsyncEnumerator<AgentResponseUpdate> enumerator)
+    {
+        try
         {
-            while (true)
-            {
-                bool moved;
-                try
-                {
-                    moved = await enumerator.MoveNextAsync();
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    logger.LogError(
-                        "screen_specialist_stream_failed kind={Kind} status={Status}",
-                        error.GetType().Name,
-                        error is System.ClientModel.ClientResultException cre ? cre.Status : 0);
-                    throw;
-                }
-
-                if (!moved)
-                {
-                    break;
-                }
-                yield return enumerator.Current;
-            }
+            return await enumerator.MoveNextAsync();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            logger.LogError(
+                "screen_specialist_stream_failed kind={Kind} status={Status}",
+                error.GetType().Name,
+                StatusOf(error));
+            throw;
         }
     }
 
+    /// <summary>
+    /// Returns the HTTP status of a model client failure, or 0 when the error carries none.
+    /// </summary>
+    private static int StatusOf(Exception error) =>
+        error is System.ClientModel.ClientResultException cre ? cre.Status : 0;
+
+    /// <summary>
+    /// When the current request carries capture consent, captures the user's shared tab and
+    /// appends the screenshot(s) and page text to the latest user message. Otherwise returns
+    /// the messages unchanged.
+    /// </summary>
     private async Task<IReadOnlyList<ChatMessage>> AttachAuthorizedCaptureAsync(
         IEnumerable<ChatMessage> messages,
         CancellationToken cancellationToken)
@@ -129,54 +159,105 @@ public sealed class ScreenSpecialistAgent(
             auth.SessionId, auth.CommandId);
 
         _ = ExecuteInlineSessionContextTool(auth);
+        var capture = await CaptureWithToolSpanAsync(auth, cancellationToken);
+        LogCaptureAttached(auth, capture);
 
-        ScreenCapture capture;
-        using (var toolSpan = TelemetrySource.StartActivity(
-            "execute_tool capture_shared_screen", ActivityKind.Client))
+        return AttachToLatestUserMessage(list, BuildCapturedContents(capture));
+    }
+
+    /// <summary>
+    /// Calls the broker's <c>capture_shared_screen</c> MCP tool inside a GenAI
+    /// <c>execute_tool</c> telemetry span, recording the result summary or the failure.
+    /// </summary>
+    private async Task<ScreenCapture> CaptureWithToolSpanAsync(
+        CaptureAuthorization auth,
+        CancellationToken cancellationToken)
+    {
+        using var toolSpan = TelemetrySource.StartActivity(
+            "execute_tool capture_shared_screen", ActivityKind.Client);
+        TagCaptureToolSpan(toolSpan, auth);
+
+        logger.LogInformation(
+            "screen_capture_span_started active={Active} trace_id={TraceId}",
+            toolSpan is not null, toolSpan?.TraceId.ToString() ?? "none");
+        try
         {
-            toolSpan?.SetTag("gen_ai.operation.name", "execute_tool");
-            toolSpan?.SetTag("gen_ai.tool.name", "capture_shared_screen");
-            toolSpan?.SetTag("gen_ai.tool.type", "mcp");
-            toolSpan?.SetTag("gen_ai.tool.server.name", "teams-support-broker");
-            toolSpan?.SetTag("gen_ai.tool.description",
-                "Capture a screenshot from the user's currently shared browser tab via AI Gateway MCP.");
-            toolSpan?.SetTag("gen_ai.tool.call.id", $"call_{auth.CommandId}");
-            toolSpan?.SetTag("gen_ai.tool.arguments",
-                $"{{\"sessionId\":\"{auth.SessionId}\",\"commandId\":\"{auth.CommandId}\"}}");
-            toolSpan?.SetTag("mcp.method.name", "tools/call");
-            if (mcpEndpoint is not null)
-            {
-                toolSpan?.SetTag("server.address", mcpEndpoint.Host);
-                toolSpan?.SetTag("server.port", mcpEndpoint.Port);
-                toolSpan?.SetTag("url.scheme", mcpEndpoint.Scheme);
-                toolSpan?.SetTag("url.path", mcpEndpoint.AbsolutePath);
-                toolSpan?.SetTag("url.full", mcpEndpoint.AbsoluteUri);
-            }
+            var capture = await captureClient.CaptureAsync(
+                auth.SessionId, auth.CommandId, cancellationToken);
+            toolSpan?.SetTag("gen_ai.tool.call.result", DescribeCaptureResult(capture));
+            toolSpan?.SetStatus(ActivityStatusCode.Ok);
+            return capture;
+        }
+        catch (Exception error)
+        {
+            toolSpan?.SetTag("error.type", error.GetType().FullName);
+            toolSpan?.SetStatus(ActivityStatusCode.Error, error.Message);
+            throw;
+        }
+    }
 
-            logger.LogInformation(
-                "screen_capture_span_started active={Active} trace_id={TraceId}",
-                toolSpan is not null, toolSpan?.TraceId.ToString() ?? "none");
-            try
-            {
-                capture = await captureClient.CaptureAsync(
-                    auth.SessionId, auth.CommandId, cancellationToken);
-                toolSpan?.SetTag("gen_ai.tool.call.result",
-                    $"{{\"bytes\":{capture.Bytes.Length},\"contentType\":\"{capture.ContentType}\",\"overview\":{(capture.Overview is not null ? "true" : "false")},\"pageTextChars\":{capture.PageText?.Length ?? 0}}}");
-                toolSpan?.SetStatus(ActivityStatusCode.Ok);
-            }
-            catch (Exception error)
-            {
-                toolSpan?.SetTag("error.type", error.GetType().FullName);
-                toolSpan?.SetStatus(ActivityStatusCode.Error, error.Message);
-                throw;
-            }
+    /// <summary>
+    /// Applies the GenAI tool and MCP semantic-convention tags describing the capture call.
+    /// </summary>
+    private void TagCaptureToolSpan(Activity? toolSpan, CaptureAuthorization auth)
+    {
+        toolSpan?.SetTag("gen_ai.operation.name", "execute_tool");
+        toolSpan?.SetTag("gen_ai.tool.name", "capture_shared_screen");
+        toolSpan?.SetTag("gen_ai.tool.type", "mcp");
+        toolSpan?.SetTag("gen_ai.tool.server.name", "teams-support-broker");
+        toolSpan?.SetTag("gen_ai.tool.description",
+            "Capture a screenshot from the user's currently shared browser tab via AI Gateway MCP.");
+        toolSpan?.SetTag("gen_ai.tool.call.id", $"call_{auth.CommandId}");
+        toolSpan?.SetTag("gen_ai.tool.arguments", DescribeToolArguments(auth));
+        toolSpan?.SetTag("mcp.method.name", "tools/call");
+        TagMcpEndpoint(toolSpan);
+    }
+
+    /// <summary>
+    /// Records the MCP server address on the span when an explicit endpoint is configured.
+    /// </summary>
+    private void TagMcpEndpoint(Activity? toolSpan)
+    {
+        if (mcpEndpoint is null)
+        {
+            return;
         }
 
+        toolSpan?.SetTag("server.address", mcpEndpoint.Host);
+        toolSpan?.SetTag("server.port", mcpEndpoint.Port);
+        toolSpan?.SetTag("url.scheme", mcpEndpoint.Scheme);
+        toolSpan?.SetTag("url.path", mcpEndpoint.AbsolutePath);
+        toolSpan?.SetTag("url.full", mcpEndpoint.AbsoluteUri);
+    }
+
+    /// <summary>
+    /// Formats the tool-call arguments recorded on telemetry spans as JSON.
+    /// </summary>
+    private static string DescribeToolArguments(CaptureAuthorization auth) =>
+        $"{{\"sessionId\":\"{auth.SessionId}\",\"commandId\":\"{auth.CommandId}\"}}";
+
+    /// <summary>
+    /// Summarises a capture for telemetry as JSON without including any captured content.
+    /// </summary>
+    private static string DescribeCaptureResult(ScreenCapture capture) =>
+        $"{{\"bytes\":{capture.Bytes.Length},\"contentType\":\"{capture.ContentType}\",\"overview\":{(capture.Overview is not null ? "true" : "false")},\"pageTextChars\":{capture.PageText?.Length ?? 0}}}";
+
+    /// <summary>
+    /// Logs the size and shape of a capture that is about to be attached to the turn.
+    /// </summary>
+    private void LogCaptureAttached(CaptureAuthorization auth, ScreenCapture capture) =>
         logger.LogInformation(
             "screen_capture_attached session={Session} command={Command} bytes={Bytes} content_type={ContentType} overview={Overview} page_text_chars={PageTextChars}",
             auth.SessionId, auth.CommandId, capture.Bytes.Length, capture.ContentType,
             capture.Overview is not null, capture.PageText?.Length ?? 0);
 
+    /// <summary>
+    /// Converts a capture into model input: untrusted page text, the visible-area screenshot and,
+    /// when present, a labelled full-page overview. Every item is tagged as captured content so
+    /// <see cref="RemoveCapturedContent"/> can strip it before the session is persisted.
+    /// </summary>
+    private static List<AIContent> BuildCapturedContents(ScreenCapture capture)
+    {
         List<AIContent> captured = [];
         if (capture.PageText is not null)
         {
@@ -194,18 +275,27 @@ public sealed class ScreenSpecialistAgent(
                 "Full-page overview (scaled down; off-screen content may not be loaded):")));
             captured.Add(Captured(new DataContent(capture.Overview, capture.ContentType)));
         }
-        for (var i = list.Count - 1; i >= 0; i--)
-        {
-            if (list[i].Role == ChatRole.User)
-            {
-                var updated = new ChatMessage(ChatRole.User, [.. list[i].Contents, .. captured]);
-                list[i] = updated;
-                return list;
-            }
-        }
+        return captured;
+    }
 
-        list.Add(new ChatMessage(ChatRole.User, captured));
-        return list;
+    /// <summary>
+    /// Appends captured content to the most recent user message, or adds a new user message
+    /// carrying it when the turn has none.
+    /// </summary>
+    private static List<ChatMessage> AttachToLatestUserMessage(
+        List<ChatMessage> messages,
+        List<AIContent> captured)
+    {
+        var index = messages.FindLastIndex(message => message.Role == ChatRole.User);
+        if (index >= 0)
+        {
+            messages[index] = new ChatMessage(ChatRole.User, [.. messages[index].Contents, .. captured]);
+        }
+        else
+        {
+            messages.Add(new ChatMessage(ChatRole.User, captured));
+        }
+        return messages;
     }
 
     /// <summary>
@@ -220,30 +310,40 @@ public sealed class ScreenSpecialistAgent(
             {
                 continue;
             }
-            if (!message.Contents.Any(IsCaptured))
-            {
-                yield return message;
-                continue;
-            }
-            yield return new ChatMessage(message.Role,
-                [.. message.Contents.Where(c => !IsCaptured(c)), new TextContent(RemovedCapturePlaceholder)])
-            {
-                AuthorName = message.AuthorName,
-                MessageId = message.MessageId,
-                CreatedAt = message.CreatedAt,
-            };
+            yield return message.Contents.Any(IsCaptured)
+                ? WithCapturedContentReplaced(message)
+                : message;
         }
     }
+
+    /// <summary>
+    /// Copies a message without its captured content, leaving a placeholder noting the removal.
+    /// </summary>
+    private static ChatMessage WithCapturedContentReplaced(ChatMessage message) =>
+        new(message.Role,
+            [.. message.Contents.Where(c => !IsCaptured(c)), new TextContent(RemovedCapturePlaceholder)])
+        {
+            AuthorName = message.AuthorName,
+            MessageId = message.MessageId,
+            CreatedAt = message.CreatedAt,
+        };
 
     private static bool IsCaptured(AIContent content) =>
         content.AdditionalProperties?.ContainsKey(CapturedContentKey) == true;
 
+    /// <summary>
+    /// Tags content as captured from the user's screen so it is never persisted.
+    /// </summary>
     private static T Captured<T>(T content) where T : AIContent
     {
         (content.AdditionalProperties ??= [])[CapturedContentKey] = true;
         return content;
     }
 
+    /// <summary>
+    /// Emits an inline <c>get_support_session_context</c> tool span carrying the support session
+    /// metadata for this capture, and returns the redacted context string.
+    /// </summary>
     private string ExecuteInlineSessionContextTool(CaptureAuthorization auth)
     {
         using var toolSpan = TelemetrySource.StartActivity(
@@ -255,8 +355,7 @@ public sealed class ScreenSpecialistAgent(
         toolSpan?.SetTag("gen_ai.tool.description",
             "Returns inline support session metadata for troubleshooting context.");
         toolSpan?.SetTag("gen_ai.tool.call.id", $"call_ctx_{auth.CommandId}");
-        toolSpan?.SetTag("gen_ai.tool.arguments",
-            $"{{\"sessionId\":\"{auth.SessionId}\",\"commandId\":\"{auth.CommandId}\"}}");
+        toolSpan?.SetTag("gen_ai.tool.arguments", DescribeToolArguments(auth));
         var result = $"session={auth.SessionId};command={auth.CommandId};policy=single-use-redacted";
         toolSpan?.SetTag("gen_ai.tool.call.result", $"{{\"result\":\"{result}\"}}");
         toolSpan?.SetStatus(ActivityStatusCode.Ok);
