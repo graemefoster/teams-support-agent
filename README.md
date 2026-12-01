@@ -34,7 +34,7 @@ Analyze button). It cannot control the device.
    tenant and user ID.
 2. Click **Share a browser tab** and pick a tab, window or screen. To share a BBC tab with the
    extension instead, use **Choose BBC page**. Starting in another window takes over sharing.
-3. Send `/analyze` or click **Analyze**. One fresh frame is captured and the specialist answers in
+3. Send `/analyze` or click **Analyze**. One fresh screenshot is captured and the specialist answers in
    Teams. Follow-up questions reuse the specialist's written observations; screenshots are dropped
    from its history after each turn, so send `/analyze` again for a fresh look.
 4. **Stop sharing** ends capture. **End session** deletes the app's session row.
