@@ -36,7 +36,7 @@ never enter the orchestrator's transcript.
 | N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N9) |
 | N9 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
 | N10 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
-| N11 | Chat model. Any deployment that does the job at the lowest price; `gpt-5.4` today. Set per app with `MODEL_DEPLOYMENT`: the orchestrator needs text only, the specialist needs image input. | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
+| N11 | Chat model. Not tied to a specific model; any model that does the job can be used. This deployment uses `gpt-5.4`. Set per app with `MODEL_DEPLOYMENT`: the orchestrator needs text only, the specialist needs image input. | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
 | N12 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
 | N13 | Log Analytics `log-teams-support-*` | – | Workspace behind N12 | 30 days |
 
