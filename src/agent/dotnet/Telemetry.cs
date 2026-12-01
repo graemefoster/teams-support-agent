@@ -1,5 +1,7 @@
 using Azure.Identity;
 using Azure.Monitor.OpenTelemetry.AspNetCore;
+using Microsoft.Agents.Core.Telemetry;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 
 namespace TeamsSupport.Agent;
@@ -22,7 +24,9 @@ public static class Telemetry
 
         builder.Services.AddOpenTelemetry()
             .UseAzureMonitor(options => options.Credential = new DefaultAzureCredential())
-            .WithTracing(tracing => tracing.AddSource("Microsoft.Agents.AI*", "Experimental.Microsoft.Extensions.AI*"));
+            .WithTracing(tracing => tracing.AddSource(
+                AgentsTelemetry.SourceName, "Microsoft.Agents.AI*", "Experimental.Microsoft.Extensions.AI*"))
+            .WithMetrics(metrics => metrics.AddMeter(AgentsTelemetry.SourceName));
         builder.Services.Configure<OpenTelemetry.Instrumentation.AspNetCore.AspNetCoreTraceInstrumentationOptions>(
             options => options.Filter = context =>
                 !ProbePaths.Any(path => context.Request.Path.StartsWithSegments(path)));

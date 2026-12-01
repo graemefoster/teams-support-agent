@@ -14,7 +14,9 @@ using TeamsSupport.ScreenSpecialist;
 
 var hostBuilder = AgentHost.CreateBuilder(args);
 hostBuilder.ConfigureTracing(tracing =>
-    tracing.AddSource("Experimental.Microsoft.Extensions.AI", "Microsoft.Agents.AI"));
+    tracing
+        .AddSource("Experimental.Microsoft.Extensions.AI", "Microsoft.Agents.AI", "Experimental.ModelContextProtocol")
+        .AddHttpClientInstrumentation());
 var builder = hostBuilder.WebApplicationBuilder;
 var settings = ScreenSpecialistSettings.Load(builder.Configuration);
 
