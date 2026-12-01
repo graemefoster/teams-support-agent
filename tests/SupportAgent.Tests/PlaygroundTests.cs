@@ -207,6 +207,7 @@ public sealed class PlaygroundTests : IDisposable
         return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            builder.UseSetting("APPLICATIONINSIGHTS_CONNECTION_STRING", string.Empty);
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<IStartupFilter, LoopbackRequestFilter>();
