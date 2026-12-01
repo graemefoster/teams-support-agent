@@ -38,7 +38,6 @@ builder.Services.AddSingleton<TokenCredential>(_ =>
             TenantId = settings.TenantId,
         }));
 builder.Services.AddHttpClient<BrokerClient>();
-builder.Services.AddHttpClient<SupportModel>();
 builder.Services.AddSingleton<ScreenConversationStore>();
 builder.Services.AddHttpClient<IScreenSpecialistClient, ScreenSpecialistClient>();
 builder.Services.AddSingleton<IChatClient>(services =>

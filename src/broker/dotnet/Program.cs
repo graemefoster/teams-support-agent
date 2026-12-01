@@ -448,36 +448,6 @@ app.MapPost("/internal/sessions/{id}/commands/{commandId}/delivery", async (
     return Results.NoContent();
 });
 
-app.MapPost("/internal/sessions/{id}/capture", async (
-    HttpContext context,
-    string id,
-    CaptureRequest input,
-    Broker service,
-    CancellationToken cancellationToken) =>
-{
-    var frame = await service.CaptureAsync(
-        Uuid(id), Uuid(input.CommandId), cancellationToken);
-    context.Response.Headers["X-Capture-Id"] = frame.CaptureId;
-    return frame.PageText is null
-        ? Results.Bytes(frame.Bytes, frame.Type)
-        : Results.Json(new
-        {
-            image = Convert.ToBase64String(frame.Bytes),
-            contentType = frame.Type,
-            pageText = frame.PageText,
-            overview = frame.Overview is null ? null : Convert.ToBase64String(frame.Overview),
-        });
-});
-
-app.MapPost("/internal/sessions/{id}/commands/{commandId}/captures/{captureId}/ack", async (
-    string id, string commandId, string captureId,
-    Broker service, CancellationToken cancellationToken) =>
-{
-    await service.AcknowledgeCaptureAsync(
-        Uuid(id), Uuid(commandId), Uuid(captureId), cancellationToken);
-    return Results.NoContent();
-});
-
 app.MapMcp("/internal/mcp");
 
 app.MapFallback("/api/{**path}", () =>
@@ -628,7 +598,6 @@ public sealed record DiagnosticRequest(string? Event, string? Detail);
 public sealed record CompleteRequest(string? Text, string? SpecialistResponseId = null);
 public sealed record FailureRequest(string? Message);
 public sealed record DeliveryRequest(string? Status);
-public sealed record CaptureRequest(string? CommandId);
 public sealed record PageFrameRequest(
     int Generation, string? Image, string? ContentType, string? PageText, string? Overview);
 public sealed record BindRequest(

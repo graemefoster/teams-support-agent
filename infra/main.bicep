@@ -3,12 +3,10 @@ targetScope = 'resourceGroup'
 param location string = resourceGroup().location
 param webAppName string
 param foundryAccountName string
-param agentPrincipalId string = ''
 param apiClientId string = ''
 param screenSpecialistUrl string = ''
 param environmentName string = ''
 param screenSpecialistPrincipalId string = ''
-param agentClientId string = ''
 param apiResourceUri string = ''
 @secure()
 param companionSessionSecret string = ''
@@ -65,22 +63,6 @@ resource webAppAuth 'Microsoft.Web/sites/config@2023-12-01' = if (!empty(apiClie
       tokenStore: { enabled: false }
     }
     httpSettings: { requireHttps: true }
-  }
-}
-
-resource foundry 'Microsoft.CognitiveServices/accounts@2023-05-01' existing = {
-  name: foundryAccountName
-}
-
-var openAiUserRoleId = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
-
-resource agentModelAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(agentPrincipalId)) {
-  name: guid(foundry.id, agentPrincipalId, openAiUserRoleId)
-  scope: foundry
-  properties: {
-    principalId: agentPrincipalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', openAiUserRoleId)
   }
 }
 
@@ -179,9 +161,10 @@ resource webAppSettings 'Microsoft.Web/sites/config@2023-12-01' = {
     API_CLIENT_ID: apiClientId
     API_RESOURCE_URI: apiResourceUri
     COMPANION_SESSION_SECRET: companionSessionSecret
-    AGENT_PRINCIPAL_ID: agentPrincipalId
-    AGENT_CLIENT_ID: agentClientId
-    ADDITIONAL_SERVICE_PRINCIPAL_IDS: join(filter([ orchestrator.?outputs.ORCHESTRATOR_PRINCIPAL_ID ?? '', aiGatewayPrincipalId ], id => !empty(id)), ',')
+    // The orchestrator is the broker's primary service caller; the AI Gateway forwards specialist MCP calls.
+    AGENT_PRINCIPAL_ID: orchestrator.?outputs.ORCHESTRATOR_PRINCIPAL_ID ?? ''
+    AGENT_CLIENT_ID: orchestrator.?outputs.ORCHESTRATOR_CLIENT_ID ?? ''
+    ADDITIONAL_SERVICE_PRINCIPAL_IDS: aiGatewayPrincipalId
     DEV_SERVICE_USER_IDS: devServiceUserIds
     STORAGE_ACCOUNT_URL: 'https://${storage.name}.table.${environment().suffixes.storage}'
     Screenshots__ServiceUri: 'https://${storage.name}.blob.${environment().suffixes.storage}'

@@ -11,9 +11,6 @@
     "foundryAccountName": {
       "value": "${FOUNDRY_ACCOUNT_NAME}"
     },
-    "agentPrincipalId": {
-      "value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"
-    },
     "apiClientId": {
       "value": "${API_CLIENT_ID}"
     },
@@ -25,9 +22,6 @@
     },
     "environmentName": {
       "value": "${AZURE_ENV_NAME}"
-    },
-    "agentClientId": {
-      "value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_CLIENT_ID}"
     },
     "apiResourceUri": {
       "value": "${API_RESOURCE_URI}"

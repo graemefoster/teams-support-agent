@@ -20,8 +20,6 @@
     <PackageReference Include="Microsoft.Agents.Extensions.Teams" Version="1.8.77" />
     <PackageReference Include="Microsoft.Agents.Hosting.AspNetCore" Version="1.8.77" />
     <PackageReference Include="Microsoft.IdentityModel.Validators" Version="8.23.0" />
-    <PackageReference Include="SkiaSharp" Version="4.153.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.153.1" />
   </ItemGroup>
 
 </Project>
