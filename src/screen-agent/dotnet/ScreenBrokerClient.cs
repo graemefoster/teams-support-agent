@@ -276,9 +276,3 @@ public sealed class ScreenBrokerClient(
         return info is { Width: >= 1 and <= 1920, Height: >= 1 and <= 1920 };
     }
 }
-
-public sealed class ScreenBrokerException(HttpStatusCode statusCode)
-    : Exception($"Broker returned HTTP {(int)statusCode}.")
-{
-    public HttpStatusCode StatusCode { get; } = statusCode;
-}

@@ -32,8 +32,8 @@ Analyze button). It cannot control the device.
 1. In the Teams chat, send `/share` and open the companion link. Sign in with the same Entra
    account you use in Teams (App Service Easy Auth); the companion finds your session by your
    tenant and user ID.
-2. Click **Start sharing** and pick a screen or window. To share a browser tab with the
-   extension instead, use **Choose BBC page**.
+2. Click **Share a browser tab** and pick a tab, window or screen. To share a BBC tab with the
+   extension instead, use **Choose BBC page**. Starting in another window takes over sharing.
 3. Send `/analyze` or click **Analyze**. One fresh frame is captured and the specialist answers in
    Teams. Follow-up questions reuse the specialist's written observations; screenshots are dropped
    from its history after each turn, so send `/analyze` again for a fresh look.
@@ -98,7 +98,7 @@ Do not run `azd down` against a shared resource group.
 ```sh
 python3 scripts/configure-identity.py --app-id <api-app-id> --url https://<broker-host>
 python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
-  --bot-client-id <ORCHESTRATOR_CLIENT_ID> --api-client-id <api-app-id> \
+  --bot-client-id <ORCHESTRATOR_CLIENT_ID> \
   --web-url https://<broker-host> --message-url https://<orchestrator-host>
 ```
 

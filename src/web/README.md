@@ -27,8 +27,11 @@ server. Coordinate restore, build, test, and deployment from the repository root
 App Service Easy Auth signs the user in and sets a same-origin session cookie; the
 SPA has no MSAL, Teams SDK, pairing code, or `/api/config` dependency. Every API
 call is a same-origin `fetch` with `credentials: "same-origin"`, `cache: "no-store"`
-and `X-Requested-With: XMLHttpRequest`. A 401 (for example, an expired Easy Auth
-session) shows a Sign in link to `/.auth/login/aad?post_login_redirect_uri=/`.
+and `X-Requested-With: XMLHttpRequest`. Easy Auth answers an unauthenticated XHR with
+401 or an empty-body 403; either shows a Sign in link to
+`/.auth/login/aad?post_login_redirect_uri=/`. The page and broker use
+`Referrer-Policy: same-origin`: Easy Auth rejects cookie-authenticated POSTs without a
+same-site `Referer` as cross-site request forgery (403.60).
 
 The page loads `GET /api/session` once. A 404 means the user has no support session
 yet: send `/share` to the bot in Teams, then refresh. While the session is live the
@@ -61,10 +64,10 @@ request once, via `captureUpload.ts`), and the presentational `SharingControls`,
   screen selection, upload, and network outages.
 - Mutations are serialized so Stop/End cannot be overtaken by an in-flight Start.
   Long-poll responses begun before a mutation are discarded.
-- Reload never starts capture or writes sharing=false. Another browser may own
-  the sharing session; only an explicit Stop or the local track-ended event revokes
-  broker sharing. A server-generation change stops the old local stream without
-  revoking the new owner.
+- Reload never starts capture or writes sharing=false. Starting to share is always
+  allowed and takes over from any other window; only an explicit Stop or the local
+  track-ended event revokes broker sharing. A server-generation change stops the old
+  local stream without revoking the new owner.
 - Unmount/pagehide stop local tracks and abort work. Browser teardown cannot
   guarantee a network acknowledgement; pending server requests must expire.
 - Stop cannot recall content already submitted to the model. End deletes the
