@@ -230,12 +230,13 @@ async function captureOnce(target, includeText) {
         viewport.clientWidth < 1 || viewport.clientHeight < 1) {
       throw new Error("Could not determine the visible page area.");
     }
-    // Screenshot output is in device pixels, so include the device pixel ratio (2 on Retina) in the scale.
+    // With a clip, output pixels = CSS pixels × clip.scale (device pixel ratio is not applied),
+    // so scale up to the device pixel ratio for sharp Retina captures, capped at MAX_FRAME_EDGE.
     const ratio = await step("devicePixelRatio", chrome.debugger.sendCommand(debuggee, "Runtime.evaluate", {
       expression: "window.devicePixelRatio", returnByValue: true,
     }));
     const pixelRatio = Number(ratio?.result?.value) > 0 ? Number(ratio.result.value) : 1;
-    const fit = (width, height) => Math.min(1, MAX_FRAME_EDGE / (Math.max(width, height) * pixelRatio));
+    const fit = (width, height) => Math.min(pixelRatio, MAX_FRAME_EDGE / Math.max(width, height));
     const screenshot = await step("captureScreenshot(visible)", chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
       format: "jpeg", quality: 85, fromSurface: true,
       clip: {
