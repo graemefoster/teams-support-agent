@@ -66,7 +66,7 @@ public sealed class ScreenSpecialistHostingTests
     }
 
     [Fact]
-    public async Task ResponsesEndpoint_CapturesOnAuthorizedTurn_AndRetainsContextOnFollowUpWithoutRecapturing()
+    public async Task ResponsesEndpoint_CapturesOnAuthorizedTurn_AndFollowUpKeepsTextButNotScreenshot()
     {
         await using var host = new ScreenSpecialistTestHost();
         using var client = host.CreateClient();
@@ -113,13 +113,14 @@ public sealed class ScreenSpecialistHostingTests
         // Must NOT recapture on follow-up
         Assert.Equal(1, host.CaptureClient.CaptureCount);
         Assert.Equal(2, host.ChatClient.ObservedCalls.Count);
-        // Persisted conversation history must include prior turn context AND the Turn 1 image
+        // History keeps the prior turn's text but the screenshot is not persisted.
         Assert.True(
             host.ChatClient.ObservedCalls[1].MessageCount > 1,
             $"Expected persisted conversation history on turn 2, saw {host.ChatClient.ObservedCalls[1].MessageCount} messages.");
-        Assert.True(
+        Assert.False(
             host.ChatClient.ObservedCalls[1].HasImage,
-            "Turn 2 must retain the Turn 1 screenshot in persisted session history without recapturing.");
+            "Turn 1 screenshot must not be persisted in session history.");
+        Assert.Contains(ScreenSpecialistAgent.RemovedCapturePlaceholder, host.ChatClient.ObservedCalls[1].Text, StringComparison.Ordinal);
         Assert.Contains("alice-demo", turn2Raw, StringComparison.Ordinal);
     }
 
@@ -207,7 +208,7 @@ public sealed class ScreenSpecialistHostingTests
         }
     }
 
-    private sealed record ObservedCall(int MessageCount, bool HasImage);
+    private sealed record ObservedCall(int MessageCount, bool HasImage, string Text);
 
     private sealed class RecordingChatClient : IChatClient
     {
@@ -222,7 +223,7 @@ public sealed class ScreenSpecialistHostingTests
         {
             var list = messages.ToList();
             var hasImage = list.Any(m => m.Contents.OfType<DataContent>().Any());
-            ObservedCalls.Add(new ObservedCall(list.Count, hasImage));
+            ObservedCalls.Add(new ObservedCall(list.Count, hasImage, string.Join("\n", list.Select(m => m.Text))));
             var reply = hasImage
                 ? "I see a GitHub tab signed in as user alice-demo in repo agent-controls-api-demo."
                 : "From the previously captured screen, the username shown on your tab is alice-demo.";

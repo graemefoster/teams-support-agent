@@ -27,7 +27,7 @@ public sealed class MagenticSupportOrchestrator(
         """
         You coordinate two support specialists for a personal Teams IT support chat:
         - ScreenSpecialist: inspects the user's shared browser tab when capture is authorized
-          for this turn, and answers follow-up questions using its persistent screen conversation.
+          for this turn, and answers follow-up questions from its earlier written observations (it keeps no screenshots).
         - SupportAdvisor: provides concise IT troubleshooting steps, CLI/search commands, and
           general technical guidance without needing screen access.
 
@@ -278,7 +278,7 @@ public sealed class MagenticSupportOrchestrator(
 
         var turnContext = analyze
             ? "[Screen capture is authorized for this turn. Ask ScreenSpecialist to capture and inspect the shared screen.]\n"
-            : "[No new screen capture is authorized for this turn. ScreenSpecialist can still answer questions about previously captured screens from its conversation history.]\n";
+            : "[No new screen capture is authorized for this turn. ScreenSpecialist can answer from its earlier written observations; screenshots are not retained, so suggest /analyze for detail it did not record.]\n";
         messages.Add(new ChatMessage(ChatRole.User, turnContext + text));
         return messages;
     }

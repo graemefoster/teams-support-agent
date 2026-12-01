@@ -12,7 +12,6 @@ Analyze button). It cannot control the device.
 | [Architecture](docs/architecture.md) | Components, request flow, every call and how it is authorized |
 | [Where data is persisted](docs/data-and-telemetry.md) | Every store, retention, telemetry and access |
 | [Screenshot capture options](docs/screenshot-persistence-options.md) | Capture-method decision matrix (getDisplayMedia, extension/CDP, native client) and admin-policy constraints |
-| [Integration findings](docs/integration-findings.md) | Running log of live discoveries and platform quirks |
 
 ## Repository layout
 
@@ -35,7 +34,8 @@ Analyze button). It cannot control the device.
 2. Click **Start sharing** and pick a screen or window. To share a browser tab with the
    extension instead, use **Choose BBC page**.
 3. Send `/analyze` or click **Analyze**. One fresh frame is captured and the specialist answers in
-   Teams. Follow-up questions reuse the specialist's conversation, including earlier screenshots.
+   Teams. Follow-up questions reuse the specialist's written observations; screenshots are dropped
+   from its history after each turn, so send `/analyze` again for a fresh look.
 4. **Stop sharing** ends capture. **End session** deletes the app's session row and pairing.
 
 ## Build and test

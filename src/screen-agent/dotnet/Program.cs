@@ -58,7 +58,10 @@ builder.Services.AddSingleton<AIAgent>(services =>
         {
             Name = "ScreenSpecialist",
             Description = "Inspects authorized screenshots from the user's shared browser tab and answers screen-related follow-ups.",
-            ChatHistoryProvider = new InMemoryChatHistoryProvider(),
+            ChatHistoryProvider = new InMemoryChatHistoryProvider(new InMemoryChatHistoryProviderOptions
+            {
+                StorageInputRequestMessageFilter = ScreenSpecialistAgent.RemoveCapturedContent,
+            }),
             ChatOptions = new ChatOptions
             {
                 Instructions = SkillCatalog.BuildInstructions(ScreenSpecialistAgent.Instructions),

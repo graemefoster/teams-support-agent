@@ -26,7 +26,7 @@ public sealed class ResponsesScreenSpecialistAgent(
     public override string Description =>
         "Foundry-hosted screen specialist with a persistent Responses conversation. " +
         "Captures a fresh screenshot when the user explicitly authorized analysis for this turn, " +
-        "and answers follow-up questions about previously captured screenshots without recapturing.";
+        "and answers follow-up questions from its earlier written observations (screenshots are not retained).";
 
     protected override ValueTask<AgentSession> CreateSessionCoreAsync(
         CancellationToken cancellationToken = default) =>
