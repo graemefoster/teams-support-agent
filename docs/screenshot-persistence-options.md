@@ -20,7 +20,7 @@ defaults, and available controls need validation against the deployed setup.
 
 | Option | Visual follow-ups | Persisted screenshot content | Trade-off |
 |---|---|---|---|
-| A - Retain multimodal session history | Can revisit details from the previous screenshot without recapturing. | May exist in the agent session store beyond the Blob handoff. | Richer follow-ups, but requires explicit retention, deletion and storage governance. |
+| A - Retain multimodal session history | Can revisit details from the previous screenshot without recapturing. | May exist in the agent session store beyond the Blob relay. | Richer follow-ups, but requires explicit retention, deletion and storage governance. |
 | B - Persist redacted text observations only **(current)** | Answers from the saved observation; needs a fresh capture for details not recorded. | Removed from persisted agent history; temporary relay and inference handling still exist. | Less retained sensitive data, but reduced visual recall. |
 | B variant - Keep images in container RAM only | Available while that process/session remains alive. | No deliberate image persistence in agent history. | Loses visual context on restart or scale-out unless another capture is requested. |
 

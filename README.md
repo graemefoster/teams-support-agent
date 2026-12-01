@@ -9,7 +9,7 @@ Analyze button). It cannot control the device.
 
 | Doc | What it covers |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Components, request flow, every call and how it is authorized |
+| [Architecture](docs/architecture.md) | Numbered nodes and flows, request flow, authentication and authorization |
 | [Where data is persisted](docs/data-and-telemetry.md) | Every store, retention, telemetry and access |
 | [Screenshot capture options](docs/screenshot-persistence-options.md) | Capture-method decision matrix (getDisplayMedia, extension/CDP, native client) and admin-policy constraints |
 
@@ -31,7 +31,7 @@ Analyze button). It cannot control the device.
 
 1. In the Teams chat, send `/share` and open the companion link. Sign in with the same Entra
    account you use in Teams (App Service Easy Auth); the companion finds your session by your
-   tenant and user ID, so there is no pairing code.
+   tenant and user ID.
 2. Click **Start sharing** and pick a screen or window. To share a browser tab with the
    extension instead, use **Choose BBC page**.
 3. Send `/analyze` or click **Analyze**. One fresh frame is captured and the specialist answers in
@@ -89,8 +89,8 @@ and `SCREEN_SPECIALIST_URL`. For a
 brand-new environment, deploy `infra/foundation.bicep` first (`az deployment sub what-if`, then
 `create`) and copy its outputs into the azd environment.
 
-Not in Bicep, so create these separately: the VNet, private endpoints and DNS for storage,
-the firewall and the AI Gateway MCP API. See [Architecture](docs/architecture.md#not-managed-by-this-repos-bicep).
+Not in Bicep, so create these separately: the VNet, private endpoints and DNS for storage, the
+broker's VNet integration and the AI Gateway MCP API. See [Architecture](docs/architecture.md#not-managed-by-this-repos-bicep).
 Do not run `azd down` against a shared resource group.
 
 ### Entra and Teams package

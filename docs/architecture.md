@@ -2,75 +2,106 @@
 
 ![Teams support architecture](architecture.png)
 
-Edit the [draw.io source](architecture.drawio) and re-export the PNG when this changes.
-Where every piece of data is stored, and for how long, is in [Where data is persisted](data-and-telemetry.md).
-
-## Components
-
-| Component | Code | Runs on | Identity |
-| --- | --- | --- | --- |
-| **Orchestrator** (Teams bot) | `src/agent/dotnet` | App Service web app `teams-support-orch-*` (.NET 10) | User-assigned MI `teams-support-orchestrator` |
-| **Broker API + companion SPA** | `src/broker/dotnet`, `src/web` | App Service web app `teams-support-*` (same plan, VNet-integrated) | User-assigned MI `teams-support-broker` |
-| **Screen Specialist** | `src/screen-agent/dotnet` | Foundry hosted agent `teams-support-screen-specialist` (Responses protocol) | Foundry agent identity |
-| **Browser extension** (optional) | `extension/` | Edge/Chrome MV3, loaded unpacked | none (talks only to the companion tab) |
-| **Model** | – | Azure OpenAI `gpt-5.4`, GlobalStandard 150K TPM | – |
-| **Storage** | – | Storage account `tssupport*`: Table `SupportSessions`, Blob `support-screenshots` | – |
+`N#` marks a node and `F#` a flow; both are keyed to the tables below. Edit the
+[draw.io source](architecture.drawio) and re-export the PNG when this changes. Where every piece of
+data is stored, and for how long, is in [Where data is persisted](data-and-telemetry.md).
 
 The orchestrator is a Microsoft Agent Framework **Magentic** workflow: a `SupportManager`
-coordinates `SupportAdvisor` (general IT guidance, in-process) and `ScreenSpecialist`
-(a proxy that calls the hosted agent over the Responses API). Only the specialist sees
-screenshots; images never enter the orchestrator's transcript.
+coordinates `SupportAdvisor` (general IT guidance, in-process) and `ScreenSpecialist` (a proxy
+that calls the hosted agent over the Responses API). Only the specialist sees screenshots; images
+never enter the orchestrator's transcript.
+
+## Nodes
+
+| N# | Node | Identity | Hosting | Persistence |
+| --- | --- | --- | --- | --- |
+| N1 | Teams user | Entra user (`tid` + `oid`) | Teams client | – |
+| N2 | Companion SPA (`src/web`) | The signed-in user (Easy Auth session) | Browser, served by the broker | None beyond the Easy Auth session cookie |
+| N3 | Browser extension (`extension/`, optional) | None | Edge/Chrome MV3, loaded unpacked | `chrome.storage`: trusted companion origin, target tab |
+| N4 | Teams service | – | Microsoft 365 | Chat history (M365 retention) |
+| N5 | Entra ID | – | Microsoft Entra | API app registration (`API_CLIENT_ID`) |
+| N6 | Azure Bot | Bot app id = orchestrator MI (`msaAppType=UserAssignedMSI`) | Azure Bot Service (F0), Teams channel | None |
+| N7 | Orchestrator (`src/agent/dotnet`) | User-assigned MI `teams-support-orchestrator` | App Service `teams-support-orch-*`, .NET 10 | Memory only; session state is in the broker |
+| N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N10) |
+| N9 | Private endpoints | – | `pe-storage-table`, `pe-storage-blob` in `vnet-teams-support` | – |
+| N10 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
+| N11 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
+| N12 | `gpt-5.4` | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
+| N13 | AI Gateway | Gateway MI | API Management (resource group `publicfoundry`), MCP API | Own App Insights |
+| N14 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
+| N15 | Log Analytics `log-teams-support-*` | – | Workspace behind N14 | 30 days |
+
+## Flows
+
+| F# | From → to | Protocol | AuthN | AuthZ | Data |
+| --- | --- | --- | --- | --- | --- |
+| F1 | Teams user → Teams | Teams client | User's Teams sign-in | App installed for the user (personal scope) | Chat messages, `/share`, `/analyze` |
+| F2 | Teams → Azure Bot | Bot Framework channel | Teams service | Teams channel enabled on the bot | Activities |
+| F3 | Azure Bot → orchestrator `/api/messages` | Activity Protocol, HTTPS | Bot Framework JWT | Agents SDK JWT validation (audience = orchestrator MI client id), then tenant, user and conversation checks | Activities |
+| F4 | Orchestrator → Teams (Bot Connector `serviceUrl`) | HTTPS | Orchestrator MI (`UserManagedIdentity`) | Bot Connector accepts tokens for the bot app id | Replies and the `/share` card (plain companion link), subject to the delivery fence |
+| F5 | Orchestrator → broker `/internal/*` | HTTPS REST | MI token, scope `{API_CLIENT_ID}/.default`; validated by Easy Auth | App-only token from `TENANT_ID` whose `oid` is `AGENT_PRINCIPAL_ID` (and `azp` is `AGENT_CLIENT_ID`) | Session bind, transcript, commands (claim/complete/fail/delivery), specialist response id |
+| F6 | Orchestrator → specialist | Foundry Responses API | MI token, scope `https://ai.azure.com/.default` | **Azure AI User** on the Foundry project | Request text, `previous_response_id`, `support_capture_authorized` metadata |
+| F7 | Orchestrator → `gpt-5.4` | Responses API (`store=false`) | MI token, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Manager and advisor prompts (text) |
+| F8 | Specialist → AI Gateway | MCP streamable HTTP | Agent identity token, scope `https://ai.gateway.azure.com/.default` | Gateway policy | `capture_shared_screen` call |
+| F9 | AI Gateway → broker `/internal/mcp` | MCP streamable HTTP | Gateway MI token for the API; validated by Easy Auth | Gateway MI in `ADDITIONAL_SERVICE_PRINCIPAL_IDS`; the tool runs only if the orchestrator authorized capture for that command | Screenshot(s) and page text |
+| F10 | Specialist → `gpt-5.4` | Responses API (`store=false`) | Agent identity, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Prompt, images, page text |
+| F11 | Companion → Entra | OpenID Connect (Easy Auth redirect) | User sign-in | Tenant of the API app registration (v2 issuer) | Easy Auth session |
+| F12 | Companion → broker `/api/*` | HTTPS, same origin | Easy Auth session cookie; broker reads `X-MS-CLIENT-PRINCIPAL` | Signed-in user of `TENANT_ID`; owner = `tid` + `oid`; POSTs need `X-Requested-With` | Session status, sharing flag, capture long poll, frame uploads; never the transcript |
+| F13 | Extension ↔ companion | `window.postMessage` via content-script bridge | Extension accepts only the companion origin the user connected | Only the tab the user chose, on allow-listed hosts | Tab screenshot, overview, page text (Markdown) |
+| F14 | Broker → private endpoints | HTTPS over VNet integration | Broker MI | – | Table and Blob requests |
+| F15 | Private endpoints → storage | Private Link | Broker MI | **Storage Table / Blob Data Contributor** | Session rows, frames |
+| F16 | Orchestrator, broker → App Insights | Azure Monitor OpenTelemetry | Each app's MI | **Monitoring Metrics Publisher** | Requests, dependencies, logs (no message text or screenshots) |
+| F17 | Specialist → App Insights | OpenTelemetry via the Foundry project's App Insights connection | Project MI | **Monitoring Metrics Publisher** | Traces including gen-AI message content |
+| F18 | App Insights → Log Analytics | Workspace-based component | – | Azure RBAC for readers | All telemetry |
 
 ## How a request flows
 
-1. **`/share`** in the Teams 1:1 chat. Bot Service posts the activity to the orchestrator
-   `/api/messages`. The orchestrator binds the Teams user and conversation to a support
-   session (`POST /internal/bind`) and replies with a card linking to the companion.
-2. **Pairing.** The Live session tab (Teams SSO) or the card link carries a five-minute,
-   single-use pairing code. The companion redeems it (`/api/handoff/redeem`) for an
-   `HttpOnly` cookie bound to that tenant and user. The Teams token never leaves the tab.
-3. **Start sharing.** The companion captures a screen or window with `getDisplayMedia`. With the
-   extension, it can instead share one allowed browser tab (CDP screenshot plus page text).
-4. **`/analyze`** (or the card's Analyze button) creates a command. The orchestrator claims
-   it and calls the specialist with `metadata.support_capture_authorized=true` plus the
-   stored `previous_response_id`.
-5. The specialist calls the broker's MCP tool `capture_shared_screen`. The broker records a
-   pending capture, and the companion (polling `/api/session` every second) uploads a fresh
-   frame to `/api/frames/{id}` or `/api/pageframes/{id}`. The broker stores it briefly in Blob, returns
-   it in the MCP result, then deletes it.
-6. The specialist sends the image(s) and page text to `gpt-5.4` and answers. The orchestrator
-   completes the command, saves the specialist's response id, and replies in the original Teams
-   conversation, subject to the delivery fence: stale or stopped commands are not delivered.
+1. **`/share`** (F1–F3). The orchestrator binds the Teams user and conversation to a support
+   session (`POST /internal/bind`, F5) and replies with a card linking to the companion (F4).
+2. **Sign in** (F11). The companion is behind App Service Easy Auth; the user signs in with the
+   same Entra account. The broker finds the session by the signed-in `tid` + `oid`, so there is
+   nothing to pair.
+3. **Start sharing.** The companion captures a screen or window with `getDisplayMedia`, or, with
+   the extension (F13), one allowed browser tab plus its page text.
+4. **`/analyze`** creates a command. The orchestrator claims it and calls the specialist (F6)
+   with `support_capture_authorized=true` and the stored `previous_response_id`.
+5. The specialist calls `capture_shared_screen` (F8, F9). The broker records a pending capture;
+   the companion, long-polling `GET /api/capture-request` (F12), uploads a fresh frame to
+   `/api/frames/{id}` or `/api/pageframes/{id}`. The broker validates it, stores it briefly in
+   Blob (F14, F15), returns it in the MCP result and deletes it.
+6. The specialist answers with `gpt-5.4` (F10). The orchestrator completes the command and replies
+   in the original conversation (F4), subject to the delivery fence: stale or stopped commands are
+   not delivered.
 
-**Stop sharing** ends capture. **End session** deletes the broker's session row, which holds the
-transcript, pairing and response id. It does not delete Foundry-stored conversation state; see
-the persistence doc.
+**Stop sharing** ends capture. **End session** deletes the broker's session row (transcript,
+commands, response id). It does not delete Foundry-stored conversation state.
 
-## Calls and authorization
+## Broker authentication
 
-| # | Caller → callee | Protocol | How the caller authenticates | How the callee authorizes |
-| --- | --- | --- | --- | --- |
-| 1 | Teams → Azure Bot Service | Teams service | User's Teams sign-in | Teams app installed for the user (personal scope) |
-| 2 | Bot Service → orchestrator `/api/messages` | Activity Protocol, HTTPS | Bot Framework JWT | M365 Agents SDK JWT validation (audience = orchestrator MI client id); then tenant, user and conversation checks |
-| 3 | Orchestrator → Bot Connector (replies) | HTTPS | Orchestrator MI (`AuthType=UserManagedIdentity`) | Bot Service, `msaAppType=UserAssignedMSI` |
-| 4 | Orchestrator → broker `/internal/*` | HTTPS REST | MI token for `{API_CLIENT_ID}/.default` | Broker: app-only token (no `scp`) whose `oid` is `AGENT_PRINCIPAL_ID` and `azp` is `AGENT_CLIENT_ID` |
-| 5 | Orchestrator → Specialist | Foundry Responses API | MI token for `https://ai.azure.com/.default` | **Azure AI User** on the Foundry project |
-| 6 | Orchestrator → `gpt-5.4` | Responses API (stored output off) | MI token for `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** on the Foundry account |
-| 7 | Specialist → broker MCP `/internal/mcp` | MCP streamable HTTP (`2025-06-18`), through the AI Gateway | Agent identity token for the gateway; the gateway then calls the broker with its own MI | Broker: gateway MI listed in `ADDITIONAL_SERVICE_PRINCIPAL_IDS`. The tool runs only if the orchestrator authorized capture for that command |
-| 8 | Specialist → `gpt-5.4` | Responses API (stored output off) | Agent identity token for `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** |
-| 9 | Teams tab → broker `/api/*` | HTTPS | Teams SSO token, scope `access_as_user` on the API app | Broker: delegated token with `access_as_user`; owner = token `tid` + `oid` |
-| 10 | Companion page load | HTTPS | Entra sign-in (App Service Easy Auth) | Easy Auth on the page; `/api/*`, `/internal/*`, `/healthz` are excluded and authenticated by the app |
-| 11 | Companion → broker `/api/*` | HTTPS, private network | `support_companion` cookie (HMAC-signed with `COMPANION_SESSION_SECRET`; `HttpOnly`, `Secure`, 2 h) | Broker verifies signature and expiry; owner bound to `tid` + `oid` |
-| 12 | Extension ↔ companion | `window.postMessage` via a content-script bridge | Extension accepts only the companion origin the user connected | Captures only the tab the user selected, on allow-listed hosts |
-| 13 | Broker → Table and Blob storage | HTTPS via private endpoints | Broker MI | **Storage Table / Blob Data Contributor**; shared keys and public access disabled |
-| 14 | Services → Application Insights | OTLP / Azure Monitor | Each service's MI (local auth disabled) | **Monitoring Metrics Publisher** on the component. The specialist exports through the Foundry project's App Insights connection |
+- **Easy Auth** (`authsettingsV2`, `webAppAuth` in `infra/main.bicep`) protects every route except
+  `/healthz`: `RedirectToLoginPage`, v2 issuer, allowed audiences = API client id, `api://{id}`
+  and `API_RESOURCE_URI`, token store off. The broker trusts `X-MS-CLIENT-PRINCIPAL` only when
+  `WEBSITE_AUTH_ENABLED=True`.
+- **`/api/*`** accepts signed-in users only (no app-only tokens, no service principals). POSTs
+  without `X-Requested-With` get `403 xhr_required`. Easy Auth answers an unauthenticated XHR with
+  401 or an empty 403; the SPA treats both as "sign in again".
+- **`/internal/*`** accepts app-only tokens from `TENANT_ID` whose `oid` is the orchestrator MI
+  (`AGENT_PRINCIPAL_ID`) or in `ADDITIONAL_SERVICE_PRINCIPAL_IDS` (AI Gateway), plus Azure CLI
+  tokens of `DEV_SERVICE_USER_IDS`. The transcript is returned only here.
+- **Long poll.** `GET /api/capture-request?generation=&sharing=` returns at once when the
+  companion's generation or sharing flag is stale or a capture is pending; otherwise it waits up
+  to `Companion:CaptureRequestWait` (30 s) and returns 204.
+- **Frames** must be PNG or JPEG (signature and header checked with managed StbImageSharp) with
+  the longest edge at most 1,920 px.
+- **Local mode** (`SUPPORT_LOCAL=1` or Development, no Easy Auth, loopback only): `/api` acts as a
+  simulated local user and `/internal` accepts `Bearer $LOCAL_SERVICE_TOKEN`.
 
-All three services run as their own identity, not as the end user. The model and the
-specialist never see the user's token; user identity reaches the broker only through the
+All services run as their own identity, not as the end user. The model and the specialist never
+see a user token; user identity reaches the broker only through the Easy Auth principal and the
 session binding (`tid`/`oid` from the Teams activity).
 
 ## Not managed by this repo's Bicep
 
-The VNet, private endpoints, private DNS zones, firewall and AI Gateway exist in Azure but
-are not declared in `infra/`. The same applies to the gateway's MCP API and the specialist
-identity's model role. Recreate them separately in a new environment.
+The VNet, private endpoints, private DNS zones and the broker's VNet integration exist in
+`rg-teams-support` but are not declared in `infra/`. The AI Gateway, its MCP API and the
+specialist identity's model role live elsewhere. Recreate them separately in a new environment.
