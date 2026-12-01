@@ -80,6 +80,12 @@ describe("Api", () => {
     await expect(new Api(auth()).request("/session")).rejects.toEqual(new ApiError(500));
   });
 
+  it("shows the broker's validation message for rejected requests", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ error: "invalid_request", message: "Frame too large." }), { status: 400 })));
+    await expect(new Api(auth()).request("/pageframes/x")).rejects.toThrow("Frame too large.");
+  });
+
   it("serializes sharing controls with the requested content type", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ sharing: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetch);

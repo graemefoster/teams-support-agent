@@ -245,7 +245,10 @@ app.MapPost("/api/handoff/redeem", async (
 
 app.MapGet("/api/session", async (
     HttpContext context, Broker service, CancellationToken cancellationToken) =>
-    Results.Json(await service.SessionAsync(OwnerOf(context), cancellationToken)));
+{
+    using var _ = Telemetry.SuppressTracing();
+    return Results.Json(await service.SessionAsync(OwnerOf(context), cancellationToken));
+});
 
 app.MapPost("/api/handoff", async (
     HttpContext context, Broker service, CancellationToken cancellationToken) =>
@@ -411,7 +414,8 @@ app.MapPost("/internal/sessions/{id}/commands/{commandId}/complete", async (
     CancellationToken cancellationToken) =>
 {
     await service.CompleteAsync(
-        Uuid(id), Uuid(commandId), Text(input.Text, "text", 4000), cancellationToken);
+        Uuid(id), Uuid(commandId), Text(input.Text, "text", 4000),
+        ResponseId(input.SpecialistResponseId), cancellationToken);
     return Results.NoContent();
 });
 
@@ -560,6 +564,12 @@ static string Clip(string? value, int maximum) =>
     string.IsNullOrEmpty(value) ? "" :
     (value.Length > maximum ? value[..maximum] : value).ReplaceLineEndings(" ");
 
+static string? ResponseId(string? value) =>
+    value is null ||
+    (value.Length is > 0 and <= 256 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+        ? value
+        : throw ApiException.Invalid("specialistResponseId is not a valid response id.");
+
 static string Uuid(string? value) =>
     Guid.TryParse(value, out _)
         ? value!
@@ -615,7 +625,7 @@ static async Task WriteErrorAsync(HttpContext context, Exception error)
 public sealed record PairingRequest(string? PairingCode);
 public sealed record SharingRequest(bool Sharing);
 public sealed record DiagnosticRequest(string? Event, string? Detail);
-public sealed record CompleteRequest(string? Text);
+public sealed record CompleteRequest(string? Text, string? SpecialistResponseId = null);
 public sealed record FailureRequest(string? Message);
 public sealed record DeliveryRequest(string? Status);
 public sealed record CaptureRequest(string? CommandId);

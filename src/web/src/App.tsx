@@ -195,7 +195,7 @@ export function App() {
               setSharedPage(page);
               setLastPageImage(null);
               setPages(null);
-              setConnection("Connected · BBC page sharing on request");
+              setConnection("Connected · captures on request");
             });
           } catch (cause) { report(cause); }
           finally {
@@ -243,7 +243,9 @@ export function App() {
           if ((media.current || extensionMode.current) && generation.current !== null &&
               (!next.sharing || next.generation !== generation.current)) {
             stopLocal();
-            setError("Sharing was stopped or replaced in another window. Your local capture has stopped.");
+            setError(next.sharing
+              ? "Another window took over sharing. This window is no longer sharing."
+              : "Sharing stopped (the support service restarted or sharing was stopped elsewhere). Choose the page again to resume.");
           }
           setSession(next);
           setConnection("Connected · updates every second");
@@ -420,7 +422,7 @@ export function App() {
         generation.current = next.generation;
         setSession(next);
         setSharing(true);
-        setConnection("Connected · sharing on request");
+        setConnection("Connected · captures on request");
       });
     } catch (cause) {
       if (atEpoch === epoch.current) {
@@ -470,7 +472,7 @@ export function App() {
         setExtensionSharing(true);
         setSharedPage(page);
         setPages(null);
-        setConnection("Connected · BBC page sharing on request");
+        setConnection("Connected · captures on request");
       });
     } catch (cause) { report(cause); }
     finally {
@@ -526,8 +528,12 @@ export function App() {
 
       <section className="status-bar" aria-label="Session controls">
         <div role="status" aria-live="polite"><span className={`status-dot ${sharing || session?.sharing ? "active" : ""}`} />
-          {connection}</div>
-        <button className="stop-button" onClick={() => { void stopSharing(); }}>■ Stop sharing</button>
+          <strong>{sharing
+            ? `Sharing${extensionSharing && sharedPage ? `: ${sharedPage.title}` : " a browser tab"}`
+            : session?.sharing ? "Sharing from another window" : "Not sharing"}</strong>
+          {" · "}{connection}</div>
+        {(sharing || session?.sharing) &&
+          <button className="stop-button" onClick={() => { void stopSharing(); }}>■ Stop sharing</button>}
       </section>
       {error && <div className="error-banner" role="alert"><span>{error}</span>
         <button aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}

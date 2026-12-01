@@ -265,6 +265,7 @@ public sealed class Broker(
         string id,
         string commandId,
         string text,
+        string? specialistResponseId = null,
         CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
         {
@@ -272,6 +273,10 @@ public sealed class Broker(
             var command = FindCommand(value.Session, commandId);
             ValidateRunning(value.Session, command);
             command.Status = "done";
+            if (specialistResponseId is not null)
+            {
+                value.Session.SpecialistResponseId = specialistResponseId;
+            }
             _log.LogInformation("command_completed session={Session} command={Command} chars={Chars}",
                 id, commandId, text.Length);
             AddEvent(value.Session, "assistant", text, "agent");
@@ -765,6 +770,7 @@ public sealed class Broker(
             session.TenantId,
             session.ConversationReference,
             history = session.Events,
+            session.SpecialistResponseId,
             command.Generation,
             currentGeneration = session.Generation,
             command.Status,

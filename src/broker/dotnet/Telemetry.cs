@@ -1,5 +1,6 @@
 using Azure.Identity;
 using Azure.Monitor.OpenTelemetry.AspNetCore;
+using OpenTelemetry;
 using OpenTelemetry.Trace;
 
 namespace TeamsSupport.Web;
@@ -25,7 +26,15 @@ public static class Telemetry
             .WithTracing(tracing => tracing.AddSource("ModelContextProtocol*"));
         builder.Services.Configure<OpenTelemetry.Instrumentation.AspNetCore.AspNetCoreTraceInstrumentationOptions>(
             options => options.Filter = context =>
-                !ProbePaths.Any(path => context.Request.Path.StartsWithSegments(path)));
+                !ProbePaths.Any(path => context.Request.Path.StartsWithSegments(path)) &&
+                !IsSessionPoll(context.Request));
         return builder;
     }
+
+    // The companion polls GET /api/session every second; recording it (and its Table
+    // reads) would use most of the daily ingestion cap. Failures are still logged.
+    public static bool IsSessionPoll(HttpRequest request) =>
+        HttpMethods.IsGet(request.Method) && request.Path.Equals("/api/session");
+
+    public static IDisposable SuppressTracing() => SuppressInstrumentationScope.Begin();
 }

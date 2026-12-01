@@ -8,6 +8,14 @@ param apiClientId string = ''
 param screenSpecialistUrl string = ''
 param environmentName string = ''
 param screenSpecialistPrincipalId string = ''
+param agentClientId string = ''
+param apiResourceUri string = ''
+@secure()
+param companionSessionSecret string = ''
+@description('Managed identity principal of the AI Gateway that forwards specialist MCP calls to the broker.')
+param aiGatewayPrincipalId string = ''
+@description('Comma-separated Entra user object IDs allowed to call /internal from a developer CLI. Leave empty in production.')
+param devServiceUserIds string = ''
 
 var suffix = uniqueString(resourceGroup().id, 'teams-support')
 
@@ -137,6 +145,14 @@ module monitoring 'monitoring.bicep' = {
   }
 }
 
+module foundryAppInsights 'foundry-appinsights.bicep' = {
+  name: 'foundry-appinsights'
+  params: {
+    foundryAccountName: foundryAccountName
+    appInsightsName: monitoring.outputs.APPLICATIONINSIGHTS_NAME
+  }
+}
+
 output APPLICATIONINSIGHTS_CONNECTION_STRING string = monitoring.outputs.APPLICATIONINSIGHTS_CONNECTION_STRING
 output APPLICATIONINSIGHTS_RESOURCE_ID string = monitoring.outputs.APPLICATIONINSIGHTS_RESOURCE_ID
 
@@ -151,6 +167,32 @@ module orchestrator 'orchestrator.bicep' = if (!empty(apiClientId) && !empty(scr
     screenSpecialistUrl: screenSpecialistUrl
     environmentName: environmentName
     appInsightsName: monitoring.outputs.APPLICATIONINSIGHTS_NAME
+  }
+}
+
+// The broker reads all configuration from these settings; this resource replaces the full set on each provision.
+resource webAppSettings 'Microsoft.Web/sites/config@2023-12-01' = {
+  parent: webApp
+  name: 'appsettings'
+  properties: {
+    TENANT_ID: tenant().tenantId
+    API_CLIENT_ID: apiClientId
+    API_RESOURCE_URI: apiResourceUri
+    COMPANION_SESSION_SECRET: companionSessionSecret
+    AGENT_PRINCIPAL_ID: agentPrincipalId
+    AGENT_CLIENT_ID: agentClientId
+    ADDITIONAL_SERVICE_PRINCIPAL_IDS: join(filter([ orchestrator.?outputs.ORCHESTRATOR_PRINCIPAL_ID ?? '', aiGatewayPrincipalId ], id => !empty(id)), ',')
+    DEV_SERVICE_USER_IDS: devServiceUserIds
+    STORAGE_ACCOUNT_URL: 'https://${storage.name}.table.${environment().suffixes.storage}'
+    Screenshots__ServiceUri: 'https://${storage.name}.blob.${environment().suffixes.storage}'
+    PUBLIC_URL: publicUrl
+    AZURE_CLIENT_ID: identity.properties.clientId
+    APPLICATIONINSIGHTS_CONNECTION_STRING: monitoring.outputs.APPLICATIONINSIGHTS_CONNECTION_STRING
+    ASPNETCORE_URLS: 'http://0.0.0.0:8080'
+    SUPPORT_LOCAL: '0'
+    SCM_DO_BUILD_DURING_DEPLOYMENT: 'false'
+    ENABLE_ORYX_BUILD: 'false'
+    WEBSITE_HTTPLOGGING_RETENTION_DAYS: '3'
   }
 }
 

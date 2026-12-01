@@ -216,7 +216,8 @@ it("keeps capture controls and a read-only transcript, with no browser command U
   vi.stubGlobal("window", { location: { href: "https://support.example/" } });
   const html = renderToStaticMarkup(createElement(App));
   expect(html).toContain("Share a browser tab");
-  expect(html).toContain("Stop sharing");
+  expect(html).toContain("Not sharing");
+  expect(html).not.toContain("Stop sharing");
   expect(html).toContain("End session");
   expect(html).toContain('aria-label="Support conversation"');
   expect(html).toContain("Read-only transcript.");
@@ -287,7 +288,7 @@ it("starts BBC page sharing when the extension popup selects a page", async () =
   const tree = await settle();
   expect(client.post).toHaveBeenCalledWith("/sharing", { sharing: true });
   expect(renderToStaticMarkup(tree)).toContain("BBC Home");
-  expect(renderToStaticMarkup(tree)).toContain("BBC page sharing on request");
+  expect(renderToStaticMarkup(tree)).toContain("captures on request");
 });
 
 it("does not retry a failed pending capture and reports 404 capture upload as expired", async () => {

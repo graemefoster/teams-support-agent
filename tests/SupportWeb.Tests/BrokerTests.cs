@@ -159,6 +159,31 @@ public sealed class BrokerTests
     }
 
     [Fact]
+    public async Task SpecialistResponseIdIsPersistedForTheNextClaimOnAnyInstance()
+    {
+        var store = new MemorySessionStore();
+        var first = new Broker(store, _tenantId, new MemoryScreenshotStore());
+        var bound = await BindAsync(first, Guid.NewGuid().ToString(), "help one", false);
+        var sessionId = Property(bound, "sessionId");
+        var claimed = JsonSerializer.SerializeToElement(
+            await first.ClaimAsync(sessionId, Property(bound, "commandId")), JsonDefaults.Options);
+        Assert.False(claimed.TryGetProperty("specialistResponseId", out _));
+        await first.CompleteAsync(sessionId, Property(bound, "commandId"), "answer", "caresp_1");
+
+        var second = new Broker(store, _tenantId, new MemoryScreenshotStore());
+        var next = await BindAsync(second, Guid.NewGuid().ToString(), "help two", false);
+        var nextClaim = JsonSerializer.SerializeToElement(
+            await second.ClaimAsync(sessionId, Property(next, "commandId")), JsonDefaults.Options);
+        Assert.Equal("caresp_1", nextClaim.GetProperty("specialistResponseId").GetString());
+
+        await second.CompleteAsync(sessionId, Property(next, "commandId"), "no specialist this turn");
+        var third = await BindAsync(second, Guid.NewGuid().ToString(), "help three", false);
+        var thirdClaim = JsonSerializer.SerializeToElement(
+            await second.ClaimAsync(sessionId, Property(third, "commandId")), JsonDefaults.Options);
+        Assert.Equal("caresp_1", thirdClaim.GetProperty("specialistResponseId").GetString());
+    }
+
+    [Fact]
     public async Task LongRunningSessionTrimsOldHistoryInsteadOfFailingWithSessionFull()
     {
         var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());

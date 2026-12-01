@@ -1,6 +1,8 @@
 import { allowedCompanion, allowedPage, companionPattern } from "./policy.js";
 
 const invalidated = new Set();
+// Broker rejects frames whose longest edge exceeds 1920 px; stay under it to absorb rounding.
+const MAX_FRAME_EDGE = 1900;
 const allowedPopup = (sender) => sender.id === chrome.runtime.id &&
   sender.url === chrome.runtime.getURL("popup.html");
 
@@ -228,19 +230,25 @@ async function captureOnce(target, includeText) {
         viewport.clientWidth < 1 || viewport.clientHeight < 1) {
       throw new Error("Could not determine the visible page area.");
     }
+    // Screenshot output is in device pixels, so include the device pixel ratio (2 on Retina) in the scale.
+    const ratio = await step("devicePixelRatio", chrome.debugger.sendCommand(debuggee, "Runtime.evaluate", {
+      expression: "window.devicePixelRatio", returnByValue: true,
+    }));
+    const pixelRatio = Number(ratio?.result?.value) > 0 ? Number(ratio.result.value) : 1;
+    const fit = (width, height) => Math.min(1, MAX_FRAME_EDGE / (Math.max(width, height) * pixelRatio));
     const screenshot = await step("captureScreenshot(visible)", chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
       format: "jpeg", quality: 85, fromSurface: true,
       clip: {
         x: viewport.pageX, y: viewport.pageY,
         width: viewport.clientWidth, height: viewport.clientHeight,
-        scale: Math.min(1, 1920 / Math.max(viewport.clientWidth, viewport.clientHeight)),
+        scale: fit(viewport.clientWidth, viewport.clientHeight),
       },
     }), 6000);
     const overview = includeText ? await step("captureScreenshot(overview)", chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
       format: "jpeg", quality: 75, fromSurface: true, captureBeyondViewport: true,
       clip: {
         x: 0, y: 0, width: size.width, height: size.height,
-        scale: Math.min(1, 1920 / Math.max(size.width, size.height)),
+        scale: fit(size.width, size.height),
       },
     }), 6000) : null;
     const after = await chrome.tabs.get(target.tabId);

@@ -43,6 +43,22 @@ public sealed class ScreenConversationStore
 
     public void SetPreviousResponseId(string sessionId, string responseId) =>
         _previousResponseIds[sessionId] = responseId;
+
+    // The broker persists the id; each turn starts from its value and hands the new one back.
+    public void Begin(string sessionId, string? previousResponseId)
+    {
+        if (string.IsNullOrWhiteSpace(previousResponseId))
+        {
+            _previousResponseIds.TryRemove(sessionId, out _);
+        }
+        else
+        {
+            _previousResponseIds[sessionId] = previousResponseId;
+        }
+    }
+
+    public string? End(string sessionId) =>
+        _previousResponseIds.TryRemove(sessionId, out var responseId) ? responseId : null;
 }
 
 public sealed class ScreenSpecialistClient(

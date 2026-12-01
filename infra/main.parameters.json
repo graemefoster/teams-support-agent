@@ -2,13 +2,44 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
-    "location": {"value": "${AZURE_LOCATION}"},
-    "webAppName": {"value": "${SERVICE_BROKER_RESOURCE_NAME}"},
-    "foundryAccountName": {"value": "${FOUNDRY_ACCOUNT_NAME}"},
-    "agentPrincipalId": {"value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"},
-    "apiClientId": {"value": "${API_CLIENT_ID}"},
-    "screenSpecialistUrl": {"value": "${SCREEN_SPECIALIST_URL}"},
-    "screenSpecialistPrincipalId": {"value": "${AGENT_SCREEN_SPECIALIST_INSTANCE_IDENTITY_PRINCIPAL_ID}"},
-    "environmentName": {"value": "${AZURE_ENV_NAME}"}
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "webAppName": {
+      "value": "${SERVICE_BROKER_RESOURCE_NAME}"
+    },
+    "foundryAccountName": {
+      "value": "${FOUNDRY_ACCOUNT_NAME}"
+    },
+    "agentPrincipalId": {
+      "value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"
+    },
+    "apiClientId": {
+      "value": "${API_CLIENT_ID}"
+    },
+    "screenSpecialistUrl": {
+      "value": "${SCREEN_SPECIALIST_URL}"
+    },
+    "screenSpecialistPrincipalId": {
+      "value": "${AGENT_SCREEN_SPECIALIST_INSTANCE_IDENTITY_PRINCIPAL_ID}"
+    },
+    "environmentName": {
+      "value": "${AZURE_ENV_NAME}"
+    },
+    "agentClientId": {
+      "value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_CLIENT_ID}"
+    },
+    "apiResourceUri": {
+      "value": "${API_RESOURCE_URI}"
+    },
+    "companionSessionSecret": {
+      "value": "${COMPANION_SESSION_SECRET}"
+    },
+    "aiGatewayPrincipalId": {
+      "value": "${AI_GATEWAY_PRINCIPAL_ID}"
+    },
+    "devServiceUserIds": {
+      "value": "${DEV_SERVICE_USER_IDS}"
+    }
   }
 }

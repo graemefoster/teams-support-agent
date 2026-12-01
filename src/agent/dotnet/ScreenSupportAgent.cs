@@ -23,6 +23,7 @@ public sealed partial class ScreenSupportAgent : AgentApplication
     private readonly AgentSettings _settings;
     private readonly BrokerClient _broker;
     private readonly ISupportOrchestrator _orchestrator;
+    private readonly ScreenConversationStore _conversations;
     private readonly ILogger<ScreenSupportAgent> _logger;
 
     public ScreenSupportAgent(
@@ -30,11 +31,13 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         AgentSettings settings,
         BrokerClient broker,
         ISupportOrchestrator orchestrator,
+        ScreenConversationStore conversations,
         ILogger<ScreenSupportAgent> logger) : base(options)
     {
         _settings = settings;
         _broker = broker;
         _orchestrator = orchestrator;
+        _conversations = conversations;
         _logger = logger;
         OnActivity(ActivityTypes.Message, OnMessageAsync);
         OnTurnError(OnErrorAsync);
@@ -355,6 +358,9 @@ public sealed partial class ScreenSupportAgent : AgentApplication
             return null;
         }
 
+        _conversations.Begin(sessionId,
+            command.TryGetProperty("specialistResponseId", out var previous) &&
+            previous.ValueKind == JsonValueKind.String ? previous.GetString() : null);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
@@ -369,13 +375,16 @@ public sealed partial class ScreenSupportAgent : AgentApplication
                 onProgress,
                 timeout.Token);
             await _broker.PostAsync(
-                $"{path}/complete", new { text = result }, timeout.Token);
+                $"{path}/complete",
+                new { text = result, specialistResponseId = _conversations.End(sessionId) },
+                timeout.Token);
             return (result, "done");
         }
         catch (Exception error) when (
             error is BrokerException or ModelException or HttpRequestException or
                 OperationCanceledException or InvalidDataException)
         {
+            _conversations.End(sessionId);
             if (error is ModelException modelError)
             {
                 _logger.LogError(

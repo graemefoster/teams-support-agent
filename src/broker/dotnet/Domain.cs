@@ -39,6 +39,8 @@ public sealed class SupportSession
     public string? PairingHash { get; set; }
     public long? PairingExpires { get; set; }
     public PendingCapture? PendingCapture { get; set; }
+    // Last Foundry Responses id from the screen specialist, so any orchestrator instance can continue its conversation.
+    public string? SpecialistResponseId { get; set; }
 }
 
 public sealed record StoredSession(SupportSession Session, string ETag);
