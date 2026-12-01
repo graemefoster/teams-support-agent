@@ -21,7 +21,7 @@ never enter the orchestrator's transcript.
 | --- | --- | --- | --- | --- |
 | N1 | Teams user | Entra user (`tid` + `oid`) | Teams client | – |
 | N2 | Companion SPA (`src/web`) | The signed-in user (Easy Auth session) | Browser, served by the broker | None beyond the Easy Auth session cookie |
-| N3 | Browser extension (`extension/`, optional) | None | Edge/Chrome MV3, loaded unpacked | `chrome.storage`: trusted companion origin, target tab |
+| N3 | Capture client (optional). Built: browser extension (`extension/`). Alternatives: the companion's own `getDisplayMedia` screen share (no N3 at all) or a native desktop client. The other flows are the same whichever is used; see the [capture-method matrix](screenshot-persistence-options.md#capture-method-and-central-admin-policy). | None | Extension: Edge/Chrome MV3, loaded unpacked | Extension: `chrome.storage` (trusted companion origin, target tab) |
 | N4 | Teams service | – | Microsoft 365 | Chat history (M365 retention) |
 | N5 | Entra ID | – | Microsoft Entra | API app registration (`API_CLIENT_ID`) |
 | N6 | Azure Bot | Bot app ID = orchestrator MI (`msaAppType=UserAssignedMSI`) | Azure Bot Service (F0): registration only (bot ID, messaging endpoint, Teams channel); no traffic passes through it | None |
@@ -49,7 +49,7 @@ never enter the orchestrator's transcript.
 | F9 | Specialist → `gpt-5.4` | Responses API (`store=false`) | Agent identity, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Prompt, images, page text |
 | F10 | Companion → Entra | OpenID Connect (Easy Auth redirect) | User sign-in | Tenant of the API app registration (v2 issuer) | Easy Auth session |
 | F11 | Companion → broker `/api/*` | HTTPS, same origin | Easy Auth session cookie; broker reads `X-MS-CLIENT-PRINCIPAL` | Signed-in user of `TENANT_ID`; owner = `tid` + `oid`; POSTs need `X-Requested-With` | Session status, sharing flag, capture long poll, frame uploads; never the transcript |
-| F12 | Extension ↔ companion | `window.postMessage` via content-script bridge | Extension accepts only the companion origin the user connected | Only the tab the user chose, on allow-listed hosts | Tab screenshot, overview, page text (Markdown) |
+| F12 | Capture client ↔ companion | Extension: `window.postMessage` via content-script bridge | Extension accepts only the companion origin the user connected | Only the tab the user chose, on allow-listed hosts | Tab screenshot, overview, page text (Markdown) |
 | F13 | Broker → storage | HTTPS (private endpoints in this deployment) | Broker MI | **Storage Table / Blob Data Contributor** | Session rows, frames |
 | F14 | Orchestrator, broker → App Insights | Azure Monitor OpenTelemetry | Each app's MI | **Monitoring Metrics Publisher** | Requests, dependencies, logs (no message text or screenshots) |
 | F15 | Specialist → App Insights | OpenTelemetry via the Foundry project's App Insights connection | Project MI | **Monitoring Metrics Publisher** | Traces including gen-AI message content |
