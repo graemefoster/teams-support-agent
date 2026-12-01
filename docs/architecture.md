@@ -24,21 +24,21 @@ never enter the orchestrator's transcript.
 
 ## Nodes
 
-| N# | Node | Identity | Hosting | Persistence |
-| --- | --- | --- | --- | --- |
-| N1 | Teams user | Entra user (`tid` + `oid`) | Teams client | – |
-| N2 | Companion SPA (`src/web`) | The signed-in user (Easy Auth session) | Browser, served by the broker | None beyond the Easy Auth session cookie |
-| N3 | Capture client (optional). Built: browser extension (`extension/`). Alternatives: the companion's own `getDisplayMedia` screen share (no N3 at all) or a native desktop client. With the extension or screen share the other flows are unchanged. A native client replaces the companion (N2): it signs in with Entra and connects out to the broker directly. See the [capture-method matrix](screenshot-persistence-options.md#capture-method-and-central-admin-policy). | No credential of its own: holds no token or secret and makes no network calls. It acts only for the paired companion origin (host permission the user grants) and accepts messages only from that tab. Uploads go through the companion under the user's Easy Auth session (F10). | Extension: Edge/Chrome MV3, loaded unpacked | Extension: `chrome.storage` (trusted companion origin, target tab) |
-| N4 | Teams service | – | Microsoft 365 | Chat history (M365 retention) |
-| N5 | Entra ID | – | Microsoft Entra | API app registration (`API_CLIENT_ID`) |
-| N6 | Azure Bot | Bot app ID = orchestrator MI (`msaAppType=UserAssignedMSI`) | Azure Bot Service (F0): registration only (bot ID, messaging endpoint, Teams channel); no traffic passes through it | None |
-| N7 | Orchestrator (`src/agent/dotnet`) | User-assigned MI `teams-support-orchestrator` | App Service `teams-support-orch-*`, .NET 10 | Memory only; session state is in the broker |
-| N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N9) |
-| N9 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
-| N10 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
-| N11 | Chat model. Not tied to a specific model; any model that does the job can be used. This deployment uses `gpt-5.4`. Set per app with `MODEL_DEPLOYMENT`: the orchestrator needs text only, the specialist needs image input. | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
-| N12 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
-| N13 | Log Analytics `log-teams-support-*` | – | Workspace behind N12 | 30 days |
+| N# | Node | Runs as | Access control (inbound) | Hosting | Persistence |
+| --- | --- | --- | --- | --- | --- |
+| N1 | Teams user | Entra user (`tid` + `oid`) | Not applicable (a person) | Teams client | None |
+| N2 | Companion SPA (`src/web`) | The signed-in user (Easy Auth session) | Served only to users signed in through the broker's Easy Auth (F9) | Browser, served by the broker | None beyond the Easy Auth session cookie |
+| N3 | Capture client (optional). Built: browser extension (`extension/`). Alternatives: the companion's own `getDisplayMedia` screen share (no N3 at all) or a native desktop client. With the extension or screen share the other flows are unchanged. A native client replaces the companion (N2): it signs in with Entra and connects out to the broker directly. See the [capture-method matrix](screenshot-persistence-options.md#capture-method-and-central-admin-policy). | No credential of its own: holds no token or secret and makes no network calls. Uploads go through the companion under the user's Easy Auth session (F10). | Accepts messages only from the paired companion tab and origin, after the user grants host permission; captures only allow-listed HTTPS pages | Extension: Edge/Chrome MV3, loaded unpacked | Extension: `chrome.storage` (trusted companion origin, target tab) |
+| N4 | Teams service | Microsoft-operated | Users signed in to the tenant; the app installed for the user | Microsoft 365 | Chat history (M365 retention) |
+| N5 | Entra ID | Microsoft-operated | Issues tokens per app registration; the API app registration (`API_CLIENT_ID`) defines the broker's audience | Microsoft Entra | API app registration |
+| N6 | Azure Bot | Bot app ID = orchestrator MI (`msaAppType=UserAssignedMSI`) | No traffic to accept. Local auth disabled; configuration changes need Azure RBAC on the resource | Azure Bot Service (F0): registration only (bot ID, messaging endpoint, Teams channel) | None |
+| N7 | Orchestrator (`src/agent/dotnet`) | User-assigned MI `teams-support-orchestrator` | `/api/messages`: Bot Framework JWT for the bot app ID, then tenant, user and conversation checks (F2) | App Service `teams-support-orch-*`, .NET 10 | Memory only; session state is in the broker |
+| N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | Easy Auth on every route except `/healthz`. `/api/*`: signed-in users only. `/internal/*`: allow-listed app-only callers (see [Broker authentication](#broker-authentication)) | App Service `teams-support-*`, same plan, VNet-integrated | Table and Blob (N9) |
+| N9 | Storage `tssupport*` | Not applicable (data store) | Entra RBAC only: shared keys and anonymous blob access disabled. Only the broker MI holds **Storage Table / Blob Data Contributor**. Public network access disabled; reached over private endpoints | Storage account | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
+| N10 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry Responses API with Entra tokens; callers need **Azure AI User** on the project (the orchestrator MI) | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
+| N11 | Chat model. Not tied to a specific model; any model that does the job can be used. This deployment uses `gpt-5.4`. Set per app with `MODEL_DEPLOYMENT`: the orchestrator needs text only, the specialist needs image input. | Not applicable (model deployment) | Entra only (account keys disabled); **Cognitive Services OpenAI User** for the orchestrator MI and the specialist's agent identity | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
+| N12 | Application Insights `appi-teams-support-*` | Not applicable (telemetry store) | Entra ingestion only (local auth disabled); **Monitoring Metrics Publisher** for each app identity; readers via Azure RBAC | Azure Monitor | 30 days |
+| N13 | Log Analytics `log-teams-support-*` | Not applicable (telemetry store) | Receives this solution's telemetry from N12; readers via Azure RBAC | Workspace behind N12 | 30 days |
 
 ## Flows
 
