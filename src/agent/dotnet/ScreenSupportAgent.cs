@@ -84,9 +84,8 @@ public sealed partial class ScreenSupportAgent : AgentApplication
          command.GetProperty("generation").GetInt32() ==
          command.GetProperty("currentGeneration").GetInt32());
 
-    /// <summary>Builds the companion URL that carries the pairing code in its fragment.</summary>
-    public static Uri CompanionLink(Uri publicUrl, string pairingCode) =>
-        new(publicUrl, $"/#pair={Uri.EscapeDataString(pairingCode)}");
+    /// <summary>Builds the companion URL: the public site root, where Easy Auth signs the user in.</summary>
+    public static Uri CompanionLink(Uri publicUrl) => new(publicUrl, "/");
 
     /// <summary>
     /// Handles an incoming Teams message: de-duplicates, validates the sender and channel,
@@ -296,8 +295,7 @@ public sealed partial class ScreenSupportAgent : AgentApplication
         var command = binding.GetProperty("commandId").GetString()!;
         if (IsShareCommand(text))
         {
-            var pairingCode = binding.GetProperty("pairingCode").GetString();
-            await SendSharingCardAsync(turnContext, session, pairingCode!, cancellationToken);
+            await SendSharingCardAsync(turnContext, session, cancellationToken);
             await CompleteShareCommandAsync(session, command, cancellationToken);
             return;
         }
@@ -312,9 +310,9 @@ public sealed partial class ScreenSupportAgent : AgentApplication
 
     /// <summary>Sends the adaptive card that opens the companion and submits analyze requests for this session.</summary>
     private async Task SendSharingCardAsync(
-        ITurnContext turnContext, string sessionId, string pairingCode, CancellationToken cancellationToken)
+        ITurnContext turnContext, string sessionId, CancellationToken cancellationToken)
     {
-        var link = CompanionLink(_settings.PublicUrl, pairingCode).AbsoluteUri;
+        var link = CompanionLink(_settings.PublicUrl).AbsoluteUri;
         await turnContext.SendActivityAsync(new Activity
         {
             Type = ActivityTypes.Message,

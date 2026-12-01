@@ -31,15 +31,16 @@ public sealed class SupportSession
     public required string UserId { get; init; }
     public string Status { get; init; } = "active";
     public bool Sharing { get; set; }
-    public bool Paired { get; set; }
     public int Generation { get; set; }
     public List<SessionEvent> Events { get; init; } = [];
     public List<Command> Commands { get; init; } = [];
     public required JsonElement ConversationReference { get; set; }
-    public string? PairingHash { get; set; }
-    public long? PairingExpires { get; set; }
     public PendingCapture? PendingCapture { get; set; }
-    // Last Foundry Responses id from the screen specialist, so any orchestrator instance can continue its conversation.
+
+    /// <summary>
+    /// Last Foundry Responses id from the screen specialist, so any orchestrator instance can
+    /// continue its conversation.
+    /// </summary>
     public string? SpecialistResponseId { get; set; }
 }
 

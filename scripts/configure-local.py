@@ -48,7 +48,6 @@ def main():
         "AGENT_PRINCIPAL_ID": bot_principal_id,
         "AGENT_CLIENT_ID": bot_client_id,
         "LOCAL_SERVICE_TOKEN": previous.get("LOCAL_SERVICE_TOKEN") or secrets.token_urlsafe(48),
-        "COMPANION_SESSION_SECRET": previous.get("COMPANION_SESSION_SECRET") or secrets.token_urlsafe(48),
         "BROKER_URL": "http://127.0.0.1:3000",
         "PUBLIC_URL": args.web_url.rstrip("/"),
         "MODEL_ENDPOINT": args.model_endpoint.rstrip("/") + "/",

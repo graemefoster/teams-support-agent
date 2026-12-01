@@ -114,8 +114,6 @@ public sealed class ScreenshotStoreTests : IAsyncLifetime
         var first = await BindAsync(broker, false);
         var sessionId = first.GetProperty("sessionId").GetString()!;
         var owner = _owner with { SessionId = sessionId };
-        await broker.PairAsync(owner,
-            first.GetProperty("pairingCode").GetString()!);
         var initialCommandId = first.GetProperty("commandId").GetString()!;
         await broker.ClaimAsync(sessionId, initialCommandId);
         await broker.CompleteAsync(sessionId, initialCommandId, "Ready to share.");

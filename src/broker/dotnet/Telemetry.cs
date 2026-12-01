@@ -31,10 +31,15 @@ public static class Telemetry
         return builder;
     }
 
-    // The companion polls GET /api/session every second; recording it (and its Table
-    // reads) would use most of the daily ingestion cap. Failures are still logged.
+    /// <summary>
+    /// True for the companion's polling routes (<c>GET /api/session</c> and the
+    /// <c>GET /api/capture-request</c> long poll). Recording them and their Table reads would use
+    /// most of the daily ingestion cap; failures are still logged.
+    /// </summary>
     public static bool IsSessionPoll(HttpRequest request) =>
-        HttpMethods.IsGet(request.Method) && request.Path.Equals("/api/session");
+        HttpMethods.IsGet(request.Method) &&
+        (request.Path.Equals("/api/session") || request.Path.Equals("/api/capture-request"));
 
+    /// <summary>Suppresses dependency tracing (for example Table reads) for the current scope.</summary>
     public static IDisposable SuppressTracing() => SuppressInstrumentationScope.Begin();
 }

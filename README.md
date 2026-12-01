@@ -19,8 +19,8 @@ Analyze button). It cannot control the device.
 | --- | --- |
 | `src/agent/dotnet` | Orchestrator: Teams bot (M365 Agents SDK) with a MAF Magentic workflow (`support-agent` in `azure.yaml`) |
 | `src/screen-agent/dotnet` | Screen Specialist, Foundry hosted agent (`screen-specialist`) |
-| `src/broker/dotnet` | Broker API: sessions, pairing, capture relay, MCP tool (`broker`) |
-| `src/web` | React companion SPA and Live session tab, built into the broker's `wwwroot` |
+| `src/broker/dotnet` | Broker API behind App Service Easy Auth: sessions, capture relay, MCP tool (`broker`) |
+| `src/web` | React companion SPA, built into the broker's `wwwroot` |
 | `extension/` | Optional Edge/Chrome extension for sharing one allowed browser tab plus its page text |
 | `infra/` | Bicep for `azd provision` (`main.bicep`, `orchestrator.bicep`, `monitoring.bicep`, `foundry-appinsights.bicep`); `foundation.bicep` for a fresh environment |
 | `manifest/` | Sample Teams manifest (fictional IDs); generate a real package with `scripts/package-teams.py` |
@@ -29,14 +29,15 @@ Analyze button). It cannot control the device.
 
 ## Using it
 
-1. In the Teams chat, send `/share` and open the companion link. The link is a five-minute,
-   single-use code, so no second sign-in is needed. You can also open the **Live session** tab.
+1. In the Teams chat, send `/share` and open the companion link. Sign in with the same Entra
+   account you use in Teams (App Service Easy Auth); the companion finds your session by your
+   tenant and user ID, so there is no pairing code.
 2. Click **Start sharing** and pick a screen or window. To share a browser tab with the
    extension instead, use **Choose BBC page**.
 3. Send `/analyze` or click **Analyze**. One fresh frame is captured and the specialist answers in
    Teams. Follow-up questions reuse the specialist's written observations; screenshots are dropped
    from its history after each turn, so send `/analyze` again for a fresh look.
-4. **Stop sharing** ends capture. **End session** deletes the app's session row and pairing.
+4. **Stop sharing** ends capture. **End session** deletes the app's session row.
 
 ## Build and test
 
@@ -64,7 +65,11 @@ environment. It runs every service on loopback with an in-memory Azurite and a *
 simulated user**; only model inference goes to Azure. Open `http://localhost:56150`, send
 `/share`, open the companion, start sharing, then send `/analyze`. Logs go to `.azure/playground`.
 The simulation endpoint only works in Development mode from loopback. `/api/messages` keeps its
-JWT rules.
+JWT rules. Without Easy Auth, the local broker treats same-origin loopback requests to `/api` as the
+simulated user `LOCAL_USER_ID` (default: the Playground's `Playground:UserId`; set both with
+`--playground-user-id`) in tenant `LOCAL_TENANT_ID` (default `TENANT_ID`), and accepts
+`Authorization: Bearer $LOCAL_SERVICE_TOKEN` on `/internal` from loopback. Neither applies outside
+local mode (`SUPPORT_LOCAL=1` or Development) or when Easy Auth is enabled.
 
 ## Deploy
 
@@ -80,7 +85,7 @@ azd deploy screen-specialist   # Foundry hosted agent (remote container build)
 Required environment values: `AZURE_TENANT_ID`, `AZURE_LOCATION`, `AZURE_RESOURCE_GROUP`,
 `SERVICE_BROKER_RESOURCE_NAME`, `FOUNDRY_ACCOUNT_NAME`, `FOUNDRY_PROJECT_ENDPOINT`,
 `AZURE_AI_PROJECT_ID`, `MODEL_ENDPOINT`, `API_CLIENT_ID`, `API_RESOURCE_URI`,
-`SCREEN_SPECIALIST_URL` and the secret `COMPANION_SESSION_SECRET` (at least 64 characters). For a
+and `SCREEN_SPECIALIST_URL`. For a
 brand-new environment, deploy `infra/foundation.bicep` first (`az deployment sub what-if`, then
 `create`) and copy its outputs into the azd environment.
 
@@ -94,17 +99,21 @@ Do not run `azd down` against a shared resource group.
 python3 scripts/configure-identity.py --app-id <api-app-id> --url https://<broker-host>
 python3 scripts/package-teams.py --teams-app-id <teams-app-id> \
   --bot-client-id <ORCHESTRATOR_CLIENT_ID> --api-client-id <api-app-id> \
-  --web-url https://<broker-host> --message-url https://<orchestrator-host> \
-  [--resource-uri <existing API_RESOURCE_URI>]
+  --web-url https://<broker-host> --message-url https://<orchestrator-host>
 ```
 
 Upload `manifest/manifest.zip` in Teams (**Apps → Manage your apps → Upload a custom app**).
-This needs custom-app upload permission in the tenant. The Live session tab uses Teams SSO:
-`webApplicationInfo.resource` must equal the broker's `API_RESOURCE_URI`.
+This needs custom-app upload permission in the tenant.
+
+`configure-identity.py` sets the Easy Auth redirect URI (`https://<broker-host>/.auth/login/aad/callback`),
+ID token issuance and v2 access tokens on the API app registration. Easy Auth protects every broker
+route except `/healthz`; the broker then allows signed-in users of `TENANT_ID` on `/api` and only the
+orchestrator (`AGENT_PRINCIPAL_ID`), `ADDITIONAL_SERVICE_PRINCIPAL_IDS` and `DEV_SERVICE_USER_IDS` on
+`/internal`.
 
 ### Browser extension
 
-Load `extension/` unpacked in Edge or Chrome (developer mode). In the paired companion, click the
+Load `extension/` unpacked in Edge or Chrome (developer mode). In the companion page, click the
 extension and choose **Connect this support companion**. It can share HTTPS `bbc.com` tabs only
 (allow-list in `extension/policy.js`). It sends the visible area at device resolution, a
 full-page overview (longest edge at most 1,920 px) and up to 20,000 characters of page text as

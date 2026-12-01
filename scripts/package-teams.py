@@ -20,30 +20,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--teams-app-id", required=True)
     parser.add_argument("--bot-client-id", required=True)
-    parser.add_argument("--api-client-id", required=True)
     parser.add_argument("--web-url", required=True)
     parser.add_argument("--message-url", required=True)
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--output", default="manifest/manifest.zip")
-    parser.add_argument("--resource-uri", help="Existing companion API identifier URI to keep.")
     parser.add_argument("--name", default="Teams Support", help="Display name shown in Teams.")
     args = parser.parse_args()
 
     teams_app_id = str(UUID(args.teams_app_id))
     bot_client_id = str(UUID(args.bot_client_id))
-    api_client_id = str(UUID(args.api_client_id))
     web = https_url(args.web_url.rstrip("/"), "--web-url")
     message = https_url(args.message_url.rstrip("/"), "--message-url")
     root = Path(__file__).resolve().parents[1]
     manifest_dir = root / "manifest"
     output = root / args.output
-    resource_uri = (
-        f"api://botid-{api_client_id}"
-        if api_client_id == bot_client_id
-        else f"api://{web.hostname}/{api_client_id}"
-    )
-    if args.resource_uri:
-        resource_uri = args.resource_uri
     web_url = args.web_url.rstrip("/")
 
     manifest = {
@@ -101,7 +91,6 @@ def main():
         ],
         "permissions": ["identity"],
         "validDomains": [web.hostname, message.hostname, "*.botframework.com"],
-        "webApplicationInfo": {"id": api_client_id, "resource": resource_uri},
         "defaultInstallScope": "personal",
     }
 

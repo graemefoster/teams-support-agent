@@ -129,11 +129,11 @@ def main():
         "SCREEN_SPECIALIST_URL": "http://127.0.0.1:8089/",
         "SCREEN_SESSION_STORE_DIR": str(logs / "screen-sessions"),
         "LOCAL_SERVICE_TOKEN": secrets.token_urlsafe(48),
-        "COMPANION_SESSION_SECRET": secrets.token_urlsafe(48),
         "Storage__DevelopmentConnectionString": connection_string,
         "TABLE_NAME": "SupportPlayground",
         "Playground__Enabled": "true",
-        **({"Playground__UserId": args.playground_user_id} if args.playground_user_id else {}),
+        **({"Playground__UserId": args.playground_user_id, "LOCAL_USER_ID": args.playground_user_id}
+           if args.playground_user_id else {}),
         "Connections__ServiceConnection__Settings__AuthType": "ClientSecret",
         "Connections__ServiceConnection__Settings__ClientId": SYNTHETIC_CLIENT_ID,
         "Connections__ServiceConnection__Settings__ClientSecret": "playground-simulation-not-a-credential",

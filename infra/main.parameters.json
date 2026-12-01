@@ -26,9 +26,6 @@
     "apiResourceUri": {
       "value": "${API_RESOURCE_URI}"
     },
-    "companionSessionSecret": {
-      "value": "${COMPANION_SESSION_SECRET}"
-    },
     "aiGatewayPrincipalId": {
       "value": "${AI_GATEWAY_PRINCIPAL_ID}"
     },

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -8,6 +7,10 @@ using SkiaSharp;
 
 namespace TeamsSupport.Web;
 
+/// <summary>
+/// Coordinates support sessions between the Teams orchestrator, the companion page and the
+/// screen specialist: command queueing, sharing consent, capture relay and delivery fencing.
+/// </summary>
 public sealed class Broker(
     ISessionStore store,
     string tenantId,
@@ -28,28 +31,39 @@ public sealed class Broker(
     private readonly Dictionary<string, CaptureWaiter> _waiters = [];
     private readonly HashSet<string> _uploading = [];
     private readonly TimeSpan _captureTimeout = captureTimeout ?? TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _changes = new();
 
-    public static object PublicSession(SupportSession session) => new
-    {
-        session.Id,
-        session.Status,
-        session.Sharing,
-        session.Generation,
-        session.Events,
-        busy = session.Commands.Any(command => command.Status is "queued" or "running"),
-        pendingCapture = session.PendingCapture is null
-            ? null
-            : new { session.PendingCapture.Id, session.PendingCapture.Generation,
-                pageTextAllowed = session.PendingCapture.CommandId is not null },
-    };
-
-    public async Task<object> SessionAsync(Owner owner, CancellationToken cancellationToken = default) =>
+    /// <summary>Returns the companion view of the owner's session, or 404 when none exists.</summary>
+    public async Task<CompanionSession> SessionAsync(
+        Owner owner, CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
-        {
-            var value = await OwnedAsync(owner, cancellationToken: cancellationToken);
-            return PublicSession(value.Session);
-        }, cancellationToken);
+            CompanionSession.From((await OwnedAsync(owner, cancellationToken)).Session),
+            cancellationToken);
 
+    /// <summary>
+    /// Long-polls for work for the companion: returns at once when a capture is pending or the
+    /// session differs from what the companion last saw (<paramref name="seen"/>; unknown values
+    /// count as different), otherwise waits until the session changes or <paramref name="wait"/>
+    /// elapses (returning null). The broker lock is not held while waiting.
+    /// </summary>
+    public async Task<CompanionSession?> WaitForCaptureRequestAsync(
+        Owner owner, CompanionState seen, TimeSpan wait, CancellationToken cancellationToken = default)
+    {
+        var (current, changed) = await LockedAsync(async () =>
+        {
+            var session = (await OwnedAsync(owner, cancellationToken)).Session;
+            return (CompanionSession.From(session), SessionChanged(session.Id));
+        }, cancellationToken);
+        if (current.PendingCapture is not null || !seen.Matches(current))
+        {
+            return current;
+        }
+        return await ChangedWithinAsync(changed, wait, cancellationToken)
+            ? await SessionAsync(owner, cancellationToken)
+            : null;
+    }
+
+    /// <summary>Returns the orchestrator's view of a session, including its transcript.</summary>
     public async Task<object> InternalSessionAsync(string id, CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
         {
@@ -72,7 +86,11 @@ public sealed class Broker(
             };
         }, cancellationToken);
 
-    public async Task<object> BindConversationAsync(
+    /// <summary>
+    /// Binds a Teams message to the user's support session (creating it on first use) and
+    /// queues it as a command. A repeated Teams activity returns the original command.
+    /// </summary>
+    public async Task<ConversationBinding> BindConversationAsync(
         string inputTenantId,
         string userId,
         JsonElement conversationReference,
@@ -88,104 +106,33 @@ public sealed class Broker(
                 throw new ApiException(403, "forbidden", "Tenant is not allowed.");
             }
 
-            var owner = new Owner(inputTenantId, userId);
-            var value = await store.ByOwnerAsync(owner, cancellationToken);
-            if (expectedSessionId is not null &&
-                (value is null || value.Session.Id != expectedSessionId ||
-                 !JsonElement.DeepEquals(
-                     value.Session.ConversationReference, conversationReference)))
-            {
-                throw ApiException.Conflict(
-                    "This card no longer matches the active conversation. Send /share for a fresh card.");
-            }
-
-            var fresh = value is null;
-            value ??= new StoredSession(new SupportSession
-            {
-                Id = Guid.NewGuid().ToString(),
-                TenantId = inputTenantId,
-                UserId = userId,
-                ConversationReference = conversationReference.Clone(),
-            }, "");
-
+            var existing = await store.ByOwnerAsync(
+                new Owner(inputTenantId, userId), cancellationToken);
+            EnsureExpectedSession(existing, expectedSessionId, conversationReference);
+            var value = existing ?? NewSession(inputTenantId, userId, conversationReference);
             var session = value.Session;
             var prior = session.Commands.FirstOrDefault(command =>
                 command.Origin == "teams" && command.RequestId == activityId);
             if (prior is not null)
             {
-                return new
-                {
-                    sessionId = session.Id,
-                    pairingCode = "",
-                    commandId = prior.Id,
-                    duplicate = true,
-                };
+                return new ConversationBinding(session.Id, prior.Id, Duplicate: true);
             }
 
             session.ConversationReference = conversationReference.Clone();
-            var pairingCode =
-                $"{session.Id}.{Base64Url(RandomNumberGenerator.GetBytes(24))}";
-            session.PairingHash = Convert.ToHexStringLower(
-                SHA256.HashData(Encoding.UTF8.GetBytes(pairingCode)));
-            session.PairingExpires = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
             var command = Enqueue(session, text, analyze, activityId);
             _log.LogInformation(
-                "session_bind session={Session} command={Command} analyze={Analyze} fresh={Fresh} sharing={Sharing} paired={Paired}",
-                session.Id, command.Id, analyze, fresh, session.Sharing, session.Paired);
-            if (fresh)
-            {
-                await store.CreateAsync(session, cancellationToken);
-            }
-            else
-            {
-                await store.SaveAsync(value, cancellationToken);
-            }
-            return new
-            {
-                sessionId = session.Id,
-                pairingCode,
-                commandId = command.Id,
-                duplicate = false,
-            };
+                "session_bind session={Session} command={Command} analyze={Analyze} fresh={Fresh} sharing={Sharing}",
+                session.Id, command.Id, analyze, existing is null, session.Sharing);
+            await SaveOrCreateAsync(value, existing is null, cancellationToken);
+            return new ConversationBinding(session.Id, command.Id, Duplicate: false);
         }, cancellationToken);
 
-    public async Task<object> PairAsync(
-        Owner owner, string code, CancellationToken cancellationToken = default) =>
-        await LockedAsync(async () =>
-            PublicSession((await RedeemPairAsync(code, owner, cancellationToken)).Session),
-            cancellationToken);
-
-    public async Task<(Owner Owner, object Session)> RedeemAsync(
-        string code, Owner? owner, CancellationToken cancellationToken = default) =>
-        await LockedAsync(async () =>
-        {
-            var value = await RedeemPairAsync(code, owner, cancellationToken);
-            _log.LogInformation("companion_redeemed session={Session}", value.Session.Id);
-            var boundOwner = new Owner(
-                value.Session.TenantId, value.Session.UserId, value.Session.Id);
-            return (boundOwner, PublicSession(value.Session));
-        }, cancellationToken);
-
-    public async Task<object> HandoffAsync(
-        Owner owner, CancellationToken cancellationToken = default) =>
-        await LockedAsync(async () =>
-        {
-            var value = await OwnedAsync(owner, paired: false, cancellationToken);
-            var code =
-                $"{value.Session.Id}.{Base64Url(RandomNumberGenerator.GetBytes(24))}";
-            value.Session.PairingHash = Convert.ToHexStringLower(
-                SHA256.HashData(Encoding.UTF8.GetBytes(code)));
-            value.Session.PairingExpires =
-                DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
-            await store.SaveAsync(value, cancellationToken);
-            return new { pairingCode = code };
-        }, cancellationToken);
-
-    public async Task<object> SharingAsync(
+    /// <summary>Turns sharing on or off; stopping cancels screen analysis and deletes captured frames.</summary>
+    public async Task<CompanionSession> SharingAsync(
         Owner owner, bool sharing, CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
         {
-            var value = await OwnedAsync(owner, cancellationToken: cancellationToken);
+            var value = await OwnedAsync(owner, cancellationToken);
             var session = value.Session;
             _log.LogInformation(
                 "sharing_changed session={Session} sharing={Sharing} generation={Generation} pending_capture={Pending}",
@@ -216,6 +163,7 @@ public sealed class Broker(
                 }
             }
             await store.SaveAsync(value, cancellationToken);
+            NotifySessionChanged(session.Id);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Sharing stopped. Capture canceled."));
@@ -224,7 +172,7 @@ public sealed class Broker(
                 await screenshots.DeleteSessionAsync(
                     owner with { SessionId = session.Id }, cancellationToken);
             }
-            return PublicSession(session);
+            return CompanionSession.From(session);
         }, cancellationToken);
 
     public async Task<object> GetCommandAsync(
@@ -284,6 +232,7 @@ public sealed class Broker(
             SessionStore.AssertSize(value.Session, 1024);
             var waiter = RemovePendingWaiter(value.Session);
             await store.SaveAsync(value, cancellationToken);
+            NotifySessionChanged(id);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Command completed."));
@@ -311,6 +260,7 @@ public sealed class Broker(
             TrimSession(value.Session, 1024);
             var waiter = RemovePendingWaiter(value.Session);
             await store.SaveAsync(value, cancellationToken);
+            NotifySessionChanged(id);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(
                 ApiException.Conflict("Command failed."));
@@ -370,8 +320,8 @@ public sealed class Broker(
         byte[]? overview = null)
     {
         _log.LogInformation(
-            "frame_received session={Session} capture={Capture} generation={Generation} bytes={Bytes} type={Type} page_text_chars={PageText} overview_bytes={Overview}",
-            owner.SessionId, captureId, generation, bytes.Length, contentType, pageText?.Length, overview?.Length);
+            "frame_received capture={Capture} generation={Generation} bytes={Bytes} type={Type} page_text_chars={PageText} overview_bytes={Overview}",
+            captureId, generation, bytes.Length, contentType, pageText?.Length, overview?.Length);
         if (pageText is { Length: > 20000 })
         {
             throw ApiException.Invalid("Page text must be at most 20,000 characters.");
@@ -392,8 +342,7 @@ public sealed class Broker(
 
         await LockedAsync(async () =>
         {
-            var session = (await OwnedAsync(owner,
-                cancellationToken: cancellationToken)).Session;
+            var session = (await OwnedAsync(owner, cancellationToken)).Session;
             if (!_waiters.TryGetValue(captureId, out var waiter) ||
                 waiter.SessionId != session.Id ||
                 session.PendingCapture?.Id != captureId)
@@ -447,8 +396,7 @@ public sealed class Broker(
 
             await LockedAsync(async () =>
             {
-                var value = await OwnedAsync(owner,
-                    cancellationToken: cancellationToken);
+                var value = await OwnedAsync(owner, cancellationToken);
                 var session = value.Session;
                 if (!_waiters.TryGetValue(captureId, out var waiter) ||
                     waiter.SessionId != session.Id ||
@@ -471,6 +419,7 @@ public sealed class Broker(
                     address, new Frame(bytes, contentType, pageText, overview), cancellationToken);
                 session.PendingCapture = null;
                 await store.SaveAsync(value, cancellationToken);
+                NotifySessionChanged(session.Id);
                 _log.LogInformation("frame_stored session={Session} capture={Capture} command={Command}",
                     session.Id, captureId, waiter.CommandId);
                 _waiters.Remove(captureId);
@@ -485,12 +434,14 @@ public sealed class Broker(
         }
     }
 
+    /// <summary>Deletes the owner's session and its frames, and releases any waiting capture.</summary>
     public async Task EndAsync(
         Owner owner, CancellationToken cancellationToken = default) =>
         await LockedAsync(async () =>
         {
-            var value = await OwnedAsync(owner, paired: false, cancellationToken);
+            var value = await OwnedAsync(owner, cancellationToken);
             await store.DeleteAsync(value, cancellationToken);
+            NotifySessionChanged(value.Session.Id);
             var waiter = RemovePendingWaiter(value.Session);
             waiter?.Timeout.Cancel();
             waiter?.Completion.TrySetException(ApiException.Missing());
@@ -535,6 +486,7 @@ public sealed class Broker(
                     session.Events.RemoveAt(session.Events.Count - 1);
                     await store.SaveAsync(value, cancellationToken);
                 }
+                NotifySessionChanged(session.Id);
             }
         }, cancellationToken);
 
@@ -552,11 +504,11 @@ public sealed class Broker(
                 throw ApiException.Conflict(
                     "An explicitly requested analysis is required.");
             }
-            if (!session.Paired || !session.Sharing)
+            if (!session.Sharing)
             {
                 _log.LogWarning(
-                    "capture_rejected session={Session} command={Command} paired={Paired} sharing={Sharing}",
-                    id, commandId, session.Paired, session.Sharing);
+                    "capture_rejected session={Session} command={Command} sharing={Sharing}",
+                    id, commandId, session.Sharing);
                 throw ApiException.Conflict("Active sharing is required.");
             }
             if (session.PendingCapture is not null)
@@ -568,6 +520,7 @@ public sealed class Broker(
             session.PendingCapture =
                 new PendingCapture(captureId, session.Generation, commandId);
             await store.SaveAsync(value, cancellationToken);
+            NotifySessionChanged(id);
             var source = new TaskCompletionSource<ScreenshotAddress>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var timeout = new CancellationTokenSource();
@@ -628,47 +581,13 @@ public sealed class Broker(
                 {
                     current.Session.PendingCapture = null;
                     await store.SaveAsync(current);
+                    NotifySessionChanged(waiter.SessionId);
                 }
             }, CancellationToken.None);
         }
         catch (OperationCanceledException)
         {
         }
-    }
-
-    private async Task<StoredSession> RedeemPairAsync(
-        string code, Owner? expectedOwner, CancellationToken cancellationToken)
-    {
-        var id = code.Split('.', 2)[0];
-        if (!Guid.TryParse(id, out _))
-        {
-            throw ApiException.Missing();
-        }
-        var value = await LoadAsync(id, cancellationToken);
-        var session = value.Session;
-        var candidate = SHA256.HashData(Encoding.UTF8.GetBytes(code));
-        var stored = session.PairingHash is null
-            ? new byte[32]
-            : Convert.FromHexString(session.PairingHash);
-        var matches = stored.Length == candidate.Length &&
-                      CryptographicOperations.FixedTimeEquals(stored, candidate);
-        if (!matches || session.PairingHash is null ||
-            session.PairingExpires.GetValueOrDefault() <
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() ||
-            expectedOwner is not null &&
-            (expectedOwner.TenantId != session.TenantId ||
-             expectedOwner.UserId != session.UserId ||
-             expectedOwner.SessionId is not null &&
-             expectedOwner.SessionId != session.Id))
-        {
-            throw ApiException.Missing();
-        }
-
-        session.Paired = true;
-        session.PairingHash = null;
-        session.PairingExpires = null;
-        await store.SaveAsync(value, cancellationToken);
-        return value;
     }
 
     private Command Enqueue(
@@ -810,19 +729,70 @@ public sealed class Broker(
         await store.GetAsync(id, cancellationToken) ??
         throw ApiException.Missing();
 
+    /// <summary>Resolves the session strictly by its authenticated owner (tenant and user).</summary>
     private async Task<StoredSession> OwnedAsync(
-        Owner owner,
-        bool paired = true,
-        CancellationToken cancellationToken = default)
+        Owner owner, CancellationToken cancellationToken) =>
+        await store.ByOwnerAsync(owner, cancellationToken) ??
+        throw ApiException.Missing();
+
+    /// <summary>Rejects a card action whose session no longer matches the active conversation.</summary>
+    private static void EnsureExpectedSession(
+        StoredSession? existing, string? expectedSessionId, JsonElement conversationReference)
     {
-        var value = await store.ByOwnerAsync(owner, cancellationToken);
-        if (value is null ||
-            owner.SessionId is not null && value.Session.Id != owner.SessionId ||
-            paired && !value.Session.Paired)
+        if (expectedSessionId is not null &&
+            (existing is null || existing.Session.Id != expectedSessionId ||
+             !JsonElement.DeepEquals(existing.Session.ConversationReference, conversationReference)))
         {
-            throw ApiException.Missing();
+            throw ApiException.Conflict(
+                "This card no longer matches the active conversation. Send /share for a fresh card.");
         }
-        return value;
+    }
+
+    /// <summary>Creates an unsaved session for a user's first Teams message.</summary>
+    private static StoredSession NewSession(
+        string sessionTenantId, string userId, JsonElement conversationReference) =>
+        new(new SupportSession
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = sessionTenantId,
+            UserId = userId,
+            ConversationReference = conversationReference.Clone(),
+        }, "");
+
+    /// <summary>Inserts a new session or replaces an existing one under optimistic concurrency.</summary>
+    private Task SaveOrCreateAsync(
+        StoredSession value, bool fresh, CancellationToken cancellationToken) =>
+        fresh
+            ? store.CreateAsync(value.Session, cancellationToken)
+            : store.SaveAsync(value, cancellationToken);
+
+    /// <summary>Returns a task that completes the next time the session's companion-visible state changes.</summary>
+    private Task SessionChanged(string sessionId) =>
+        _changes.GetOrAdd(sessionId, _ =>
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    /// <summary>Wakes every companion long poll waiting on the session.</summary>
+    private void NotifySessionChanged(string sessionId)
+    {
+        if (_changes.TryRemove(sessionId, out var signal))
+        {
+            signal.TrySetResult();
+        }
+    }
+
+    /// <summary>Waits for a change signal; false when the wait elapses first.</summary>
+    private static async Task<bool> ChangedWithinAsync(
+        Task changed, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await changed.WaitAsync(wait, cancellationToken);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     private static void AddEvent(
@@ -869,10 +839,4 @@ public sealed class Broker(
             action();
             return Task.CompletedTask;
         }, cancellationToken);
-
-    private static string Base64Url(byte[] value) =>
-        Convert.ToBase64String(value)
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
 }

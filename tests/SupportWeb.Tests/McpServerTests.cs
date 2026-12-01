@@ -83,7 +83,6 @@ public sealed class McpServerTests
 
         var owner = new Owner(tenantId, userId);
         var initial = await BindAsync(broker, tenantId, userId, "/share", false);
-        await broker.PairAsync(owner, Property(initial, "pairingCode"));
         await broker.ClaimAsync(
             Property(initial, "sessionId"), Property(initial, "commandId"));
         await broker.CompleteAsync(
@@ -144,7 +143,7 @@ public sealed class McpServerTests
         Assert.Empty(screenshots.Frames);
     }
 
-    private static Task<object> BindAsync(
+    private static Task<ConversationBinding> BindAsync(
         Broker broker,
         string tenantId,
         string userId,

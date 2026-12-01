@@ -1,4 +1,4 @@
-"""Configure the companion API for browser MSAL and Teams tab SSO."""
+"""Configure the broker API app registration for App Service Easy Auth and service tokens."""
 import argparse
 import json
 import subprocess
@@ -22,7 +22,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app-id", required=True)
     parser.add_argument("--url", required=True)
-    parser.add_argument("--resource-uri", help="Existing tab SSO identifier URI to keep.")
+    parser.add_argument("--resource-uri", help="Existing API identifier URI to keep.")
     args = parser.parse_args()
     app = az("ad", "app", "show", "--id", args.app_id)
     scopes = (app.get("api") or {}).get("oauth2PermissionScopes") or []
@@ -31,10 +31,6 @@ def main():
         str(uuid4()),
     )
     resource_uri = args.resource_uri or f"api://{urlparse(args.url).hostname}/{args.app_id}"
-    teams_clients = [
-        "1fec8e78-bce4-4aaf-ab1b-5451cc387264",
-        "5e3ce6c0-2b1f-4285-8d4b-75ee78787346",
-    ]
     api = {
         **(app.get("api") or {}),
         "requestedAccessTokenVersion": 2,
@@ -52,11 +48,6 @@ def main():
     identifier_uris = list(app.get("identifierUris") or [])
     if resource_uri not in identifier_uris:
         identifier_uris.append(resource_uri)
-    spa = app.get("spa") or {}
-    spa_redirects = list(spa.get("redirectUris") or [])
-    spa_redirect = args.url.rstrip("/") + "/"
-    if spa_redirect not in spa_redirects:
-        spa_redirects.append(spa_redirect)
     web = app.get("web") or {}
     easy_auth_redirect = args.url.rstrip("/") + "/.auth/login/aad/callback"
     web_redirects = [uri for uri in web.get("redirectUris") or [] if "token.botframework.com" not in uri]
@@ -65,7 +56,6 @@ def main():
     body = {
         "identifierUris": identifier_uris,
         "api": api,
-        "spa": {**spa, "redirectUris": spa_redirects},
         # App Service Easy Auth signs the companion page in with an ID token (no client secret).
         "web": {
             "redirectUris": web_redirects,
@@ -73,15 +63,6 @@ def main():
         },
     }
     patch(app["id"], body)
-    authorized_clients = api.get("preAuthorizedApplications") or []
-    for client_id in teams_clients:
-        client = next((item for item in authorized_clients if item["appId"] == client_id), None)
-        if client is None:
-            client = {"appId": client_id, "delegatedPermissionIds": []}
-            authorized_clients.append(client)
-        if scope_id not in client["delegatedPermissionIds"]:
-            client["delegatedPermissionIds"].append(scope_id)
-    patch(app["id"], {"api": {**api, "preAuthorizedApplications": authorized_clients}})
     principals = az("ad", "sp", "list", "--filter", f"appId eq '{args.app_id}'")
     if not principals:
         az("ad", "sp", "create", "--id", args.app_id)

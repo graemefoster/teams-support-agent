@@ -8,12 +8,11 @@ public sealed class AgentBehaviorTests
     [Theory]
     [InlineData("https://support.example")]
     [InlineData("https://support.example/")]
-    public void CompanionLinkUsesOneRootSlashAndPreservesThePairingCode(string publicUrl)
+    public void CompanionLinkIsThePublicRootWithoutAPairingCode(string publicUrl)
     {
-        var link = ScreenSupportAgent.CompanionLink(
-            new Uri(publicUrl), "session.test-code_123");
+        var link = ScreenSupportAgent.CompanionLink(new Uri(publicUrl));
 
-        Assert.Equal("https://support.example/#pair=session.test-code_123", link.AbsoluteUri);
+        Assert.Equal("https://support.example/", link.AbsoluteUri);
         Assert.Equal("/", link.AbsolutePath);
     }
 

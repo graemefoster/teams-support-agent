@@ -9,56 +9,96 @@ public sealed class BrokerTests
     private readonly string _tenantId = Guid.NewGuid().ToString();
     private readonly string _userId = Guid.NewGuid().ToString();
 
-    [Theory]
-    [InlineData("api://support.example/api-client", "hosted-bot", true)]
-    [InlineData("api://support.example/botid-hosted-bot", "hosted-bot", true)]
-    [InlineData("api://support.example/botid-another-bot", "hosted-bot", false)]
-    [InlineData("api://support.example/botid-hosted-bot", null, false)]
-    [InlineData("api://support.example/another-api", "hosted-bot", false)]
-    [InlineData("https://support.example/botid-hosted-bot", "hosted-bot", false)]
-    public void ResourceUriRemainsBoundToTheConfiguredApiOrBot(
-        string resourceUri, string? botId, bool expected) =>
-        Assert.Equal(expected, AuthConfiguration.SupportsResourceUri(
-            resourceUri, "api-client", botId));
-
     [Fact]
-    public async Task PairingIsOwnerBoundSingleUseAndNotStoredInPlainText()
+    public async Task CompanionFindsItsSessionByOwnerWithoutPairing()
     {
-        var store = new MemorySessionStore();
-        var broker = new Broker(store, _tenantId, new MemoryScreenshotStore());
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
         var binding = await BindAsync(broker);
-        var owner = new Owner(_tenantId, _userId);
 
-        var stored = await store.GetAsync(Property(binding, "sessionId"));
-        Assert.DoesNotContain(
-            Property(binding, "pairingCode"),
-            JsonSerializer.Serialize(stored, JsonDefaults.Options));
-        await Assert.ThrowsAsync<ApiException>(() =>
-            broker.PairAsync(
-                owner with { UserId = Guid.NewGuid().ToString() },
-                Property(binding, "pairingCode")));
+        var session = await broker.SessionAsync(new Owner(_tenantId, _userId));
 
-        var paired = JsonSerializer.SerializeToElement(
-            await broker.PairAsync(owner, Property(binding, "pairingCode")),
-            JsonDefaults.Options);
-        Assert.Equal(Property(binding, "sessionId"),
-            paired.GetProperty("id").GetString());
-        await Assert.ThrowsAsync<ApiException>(() =>
-            broker.PairAsync(owner, Property(binding, "pairingCode")));
+        Assert.Equal(binding.SessionId, session.Id);
+        var other = await Assert.ThrowsAsync<ApiException>(() =>
+            broker.SessionAsync(new Owner(_tenantId, Guid.NewGuid().ToString())));
+        Assert.Equal(404, other.StatusCode);
+        var otherTenant = await Assert.ThrowsAsync<ApiException>(() =>
+            broker.SessionAsync(new Owner(Guid.NewGuid().ToString(), _userId)));
+        Assert.Equal(404, otherTenant.StatusCode);
     }
 
     [Fact]
-    public async Task LocalRedeemCanIgnoreSyntheticPlaygroundOwner()
+    public async Task CompanionSessionNeverIncludesTheTranscript()
     {
-        var store = new MemorySessionStore();
-        var broker = new Broker(store, _tenantId, new MemoryScreenshotStore());
-        var binding = await BindAsync(broker);
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
+        await BindAsync(broker, text: "my secret question");
 
-        var redeemed = await broker.RedeemAsync(
-            Property(binding, "pairingCode"), null);
+        var json = JsonSerializer.Serialize(
+            await broker.SessionAsync(new Owner(_tenantId, _userId)), JsonDefaults.Options);
 
-        Assert.Equal(_userId, redeemed.Owner.UserId);
-        Assert.Equal(Property(binding, "sessionId"), redeemed.Owner.SessionId);
+        Assert.DoesNotContain("events", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("my secret question", json);
+    }
+
+    [Fact]
+    public async Task LongPollReturnsAPendingCaptureImmediately()
+    {
+        var (broker, owner, capture) = await PendingCaptureAsync();
+
+        var session = await broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(capture.Generation, true), TimeSpan.FromMinutes(1));
+
+        Assert.Equal(capture.Id, session?.PendingCapture?.Id);
+    }
+
+    [Fact]
+    public async Task LongPollWakesWhenACaptureIsRequested()
+    {
+        var broker = new Broker(
+            new MemorySessionStore(), _tenantId, new MemoryScreenshotStore(), TimeSpan.FromSeconds(5));
+        var owner = new Owner(_tenantId, _userId);
+        var analysis = await SharingAnalysisAsync(broker, owner);
+        var current = await broker.SessionAsync(owner);
+        var poll = broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(current.Generation, current.Sharing), TimeSpan.FromMinutes(1));
+        await Task.Delay(50);
+        Assert.False(poll.IsCompleted);
+
+        _ = broker.CaptureAsync(analysis.SessionId, analysis.CommandId);
+
+        var session = await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(session?.PendingCapture);
+    }
+
+    [Fact]
+    public async Task LongPollReturnsAtOnceWhenTheCompanionIsOutOfDateAndNullOnTimeout()
+    {
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
+        var owner = new Owner(_tenantId, _userId);
+        await BindAsync(broker);
+        var current = await broker.SessionAsync(owner);
+
+        Assert.NotNull(await broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(null, null), TimeSpan.FromMinutes(1)));
+        Assert.NotNull(await broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(current.Generation, !current.Sharing), TimeSpan.FromMinutes(1)));
+        Assert.Null(await broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(current.Generation, current.Sharing), TimeSpan.FromMilliseconds(50)));
+    }
+
+    [Fact]
+    public async Task LongPollWakesWhenSharingStops()
+    {
+        var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
+        var owner = new Owner(_tenantId, _userId);
+        await BindAsync(broker);
+        var shared = await broker.SharingAsync(owner, true);
+        var poll = broker.WaitForCaptureRequestAsync(
+            owner, new CompanionState(shared.Generation, true), TimeSpan.FromMinutes(1));
+
+        await broker.SharingAsync(owner, false);
+
+        var session = await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(session?.Sharing);
     }
 
     [Fact]
@@ -80,7 +120,6 @@ public sealed class BrokerTests
         var broker = new Broker(new MemorySessionStore(), _tenantId, new MemoryScreenshotStore());
         var owner = new Owner(_tenantId, _userId);
         var binding = await BindAsync(broker);
-        await broker.PairAsync(owner, Property(binding, "pairingCode"));
         await broker.SharingAsync(owner, true);
         await broker.ClaimAsync(Property(binding, "sessionId"), Property(binding, "commandId"));
 
@@ -102,7 +141,6 @@ public sealed class BrokerTests
             new MemorySessionStore(), _tenantId, screenshots, TimeSpan.FromSeconds(2));
         var owner = new Owner(_tenantId, _userId);
         var initial = await BindAsync(broker);
-        await broker.PairAsync(owner, Property(initial, "pairingCode"));
         await broker.ClaimAsync(
             Property(initial, "sessionId"), Property(initial, "commandId"));
         await broker.CompleteAsync(
@@ -218,7 +256,36 @@ public sealed class BrokerTests
                 pageText: new string('x', 20001)));
     }
 
-    private Task<object> BindAsync(
+    private async Task<(Broker Broker, Owner Owner, CompanionCaptureRequest Capture)> PendingCaptureAsync()
+    {
+        var broker = new Broker(
+            new MemorySessionStore(), _tenantId, new MemoryScreenshotStore(), TimeSpan.FromSeconds(5));
+        var owner = new Owner(_tenantId, _userId);
+        var analysis = await SharingAnalysisAsync(broker, owner);
+        _ = broker.CaptureAsync(analysis.SessionId, analysis.CommandId);
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if ((await broker.SessionAsync(owner)).PendingCapture is { } pending)
+            {
+                return (broker, owner, pending);
+            }
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("No capture became pending.");
+    }
+
+    private async Task<ConversationBinding> SharingAnalysisAsync(Broker broker, Owner owner)
+    {
+        var initial = await BindAsync(broker);
+        await broker.ClaimAsync(initial.SessionId, initial.CommandId);
+        await broker.CompleteAsync(initial.SessionId, initial.CommandId, "Open the companion.");
+        await broker.SharingAsync(owner, true);
+        var analysis = await BindAsync(broker, Guid.NewGuid().ToString(), "/analyze", true);
+        await broker.ClaimAsync(analysis.SessionId, analysis.CommandId);
+        return analysis;
+    }
+
+    private Task<ConversationBinding> BindAsync(
         Broker broker,
         string? activityId = null,
         string text = "/share",

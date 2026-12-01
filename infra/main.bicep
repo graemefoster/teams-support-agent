@@ -8,8 +8,6 @@ param screenSpecialistUrl string = ''
 param environmentName string = ''
 param screenSpecialistPrincipalId string = ''
 param apiResourceUri string = ''
-@secure()
-param companionSessionSecret string = ''
 @description('Managed identity principal of the AI Gateway that forwards specialist MCP calls to the broker.')
 param aiGatewayPrincipalId string = ''
 @description('Comma-separated Entra user object IDs allowed to call /internal from a developer CLI. Leave empty in production.')
@@ -33,8 +31,10 @@ resource webAppRuntime 'Microsoft.Web/sites/config@2023-12-01' = {
   }
 }
 
-// Entra sign-in gates the companion page. /api and /internal authenticate in the app
-// (Teams/MSAL bearer, companion cookie or managed identity), so Easy Auth excludes them.
+// Easy Auth authenticates every route except the health probe: browser users by session cookie
+// (XHR sending X-Requested-With gets 401 instead of a redirect), the orchestrator and AI Gateway by
+// bearer token. The broker authorizes callers from X-MS-CLIENT-PRINCIPAL (users on /api, the
+// allow-listed service principals on /internal).
 resource webAppAuth 'Microsoft.Web/sites/config@2023-12-01' = if (!empty(apiClientId)) {
   parent: webApp
   name: 'authsettingsV2'
@@ -44,7 +44,7 @@ resource webAppAuth 'Microsoft.Web/sites/config@2023-12-01' = if (!empty(apiClie
       requireAuthentication: true
       unauthenticatedClientAction: 'RedirectToLoginPage'
       redirectToProvider: 'azureactivedirectory'
-      excludedPaths: [ '/api/*', '/internal/*', '/healthz' ]
+      excludedPaths: [ '/healthz' ]
     }
     identityProviders: {
       azureActiveDirectory: {
@@ -54,7 +54,7 @@ resource webAppAuth 'Microsoft.Web/sites/config@2023-12-01' = if (!empty(apiClie
           openIdIssuer: '${environment().authentication.loginEndpoint}${tenant().tenantId}/v2.0'
         }
         validation: {
-          allowedAudiences: [ apiClientId ]
+          allowedAudiences: filter([ apiClientId, 'api://${apiClientId}', apiResourceUri ], audience => !empty(audience))
         }
       }
     }
@@ -171,7 +171,6 @@ resource webAppSettings 'Microsoft.Web/sites/config@2023-12-01' = {
     TENANT_ID: tenant().tenantId
     API_CLIENT_ID: apiClientId
     API_RESOURCE_URI: apiResourceUri
-    COMPANION_SESSION_SECRET: companionSessionSecret
     // The orchestrator is the broker's primary service caller; the AI Gateway forwards specialist MCP calls.
     AGENT_PRINCIPAL_ID: orchestrator.?outputs.ORCHESTRATOR_PRINCIPAL_ID ?? ''
     AGENT_CLIENT_ID: orchestrator.?outputs.ORCHESTRATOR_CLIENT_ID ?? ''
