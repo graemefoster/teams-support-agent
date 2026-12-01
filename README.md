@@ -12,6 +12,7 @@ Analyze button). It cannot control the device.
 | [Architecture](docs/architecture.md) | Numbered nodes and flows, request flow, authentication and authorization |
 | [Where data is persisted](docs/data-and-telemetry.md) | Every store, retention, telemetry and access |
 | [Screenshot capture options](docs/screenshot-persistence-options.md) | Capture-method decision matrix (getDisplayMedia, extension/CDP, native client) and admin-policy constraints |
+| [Design option: proactive screen watching](docs/proactive-watch-option.md) | Not built. Opt-in watching: the companion detects screen changes and the assistant messages the user proactively |
 
 ## Repository layout
 
