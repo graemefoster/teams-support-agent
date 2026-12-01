@@ -10,8 +10,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@azure/msal-browser": "^4.29.0",
-    "@microsoft/teams-js": "^2.57.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

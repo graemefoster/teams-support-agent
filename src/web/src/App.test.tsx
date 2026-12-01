@@ -1,13 +1,10 @@
 import { createElement, isValidElement } from "react";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { ApiError } from "./api";
 import type { SupportSession } from "./api";
 
-const teams = vi.hoisted(() => ({ embedded: false, initialized: true }));
-const client = vi.hoisted(() => ({ post: vi.fn(), request: vi.fn(), redeem: vi.fn() }));
 const extension = vi.hoisted(() => ({ request: vi.fn(), capture: vi.fn() }));
 const hooks = vi.hoisted(() => ({
   active: false,
@@ -18,7 +15,6 @@ const hooks = vi.hoisted(() => ({
   cleanups: [] as (void | (() => void))[],
 }));
 
-// Exercise callbacks and effect transitions in Node without adding a browser renderer.
 vi.mock("react", async importOriginal => {
   const actual = await importOriginal<typeof import("react")>();
   return {
@@ -49,107 +45,84 @@ vi.mock("react", async importOriginal => {
   };
 });
 
-vi.mock("./api", async importOriginal => ({
-  ...await importOriginal<typeof import("./api")>(),
-  Api: class { post = client.post; request = client.request; },
-  redeemCompanion: client.redeem,
-}));
-
-vi.mock("./auth", async importOriginal => ({
-  ...await importOriginal<typeof import("./auth")>(),
-  initializeAuth: vi.fn(async () => ({
-    signedIn: true,
-    companion: !teams.embedded,
-    signIn: vi.fn(async () => undefined),
-    token: vi.fn(async () => "test-token"),
-    redeemToken: vi.fn(async () => "test-token"),
-  })),
-}));
-
-vi.mock("./teams", () => ({
-  get isEmbedded() { return teams.embedded; },
-  initializeTeams: vi.fn(async () => teams.embedded && teams.initialized),
-  getTeamsAuthToken: vi.fn(),
-  openCompanion: vi.fn(),
-}));
-
 vi.mock("./extension", () => ({
   extensionRequest: extension.request,
   captureExtensionPage: extension.capture,
-  setExtensionReporter: () => undefined,
 }));
+
+type Reply = SupportSession | number;
+
+const broker = {
+  session: 200 as Reply,
+  captureRequests: [] as Reply[],
+  uploads: [] as { url: string; init: RequestInit }[],
+  sharingHold: null as Promise<void> | null,
+};
+
+const activeSession = (overrides: Partial<SupportSession> = {}): SupportSession => ({
+  id: "session", status: "active", sharing: false, generation: 1, busy: false, ...overrides,
+});
+
+/** Builds a broker response for a session body or a bare status code. */
+function reply(value: Reply): Response {
+  return typeof value === "number"
+    ? new Response(null, { status: value })
+    : new Response(JSON.stringify(value), { status: 200 });
+}
+
+/** A long poll that answers once a capture request is queued, or rejects when the page aborts it. */
+function longPoll(signal: AbortSignal | null | undefined): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const timer = setInterval(() => {
+      const next = broker.captureRequests.shift();
+      if (next === undefined) return;
+      clearInterval(timer);
+      resolve(reply(next));
+    }, 1);
+    signal?.addEventListener("abort", () => {
+      clearInterval(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    });
+  });
+}
+
+/** A fake broker that serves the session, capture requests, sharing changes, and uploads. */
+const fetchBroker = vi.fn(async (url: string, init: RequestInit) => {
+  if (url === "/api/session") return reply(broker.session);
+  if (url === "/api/capture-request") return longPoll(init.signal);
+  if (url === "/api/sharing") {
+    await broker.sharingHold;
+    const sharing = JSON.parse(String(init.body)).sharing as boolean;
+    broker.session = activeSession({ sharing, generation: 2 });
+    return reply(broker.session);
+  }
+  broker.uploads.push({ url, init });
+  return reply(204);
+});
+
+beforeEach(() => {
+  broker.session = activeSession();
+  broker.captureRequests = [];
+  broker.uploads = [];
+  broker.sharingHold = null;
+  vi.stubGlobal("fetch", fetchBroker);
+  vi.stubGlobal("location", { origin: "https://support.example" });
+  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  extension.request.mockResolvedValue({ ok: true });
+});
 
 afterEach(() => {
   for (const cleanup of hooks.cleanups) if (typeof cleanup === "function") cleanup();
-  hooks.active = false;
-  hooks.cursor = 0;
-  hooks.slots = [];
-  hooks.dependencies = [];
-  hooks.effects = [];
-  hooks.cleanups = [];
-  client.post.mockReset();
-  client.request.mockReset();
-  client.redeem.mockReset();
+  Object.assign(hooks, { active: false, cursor: 0, slots: [], dependencies: [], effects: [], cleanups: [] });
+  fetchBroker.mockClear();
   extension.request.mockReset();
   extension.capture.mockReset();
-  teams.embedded = false;
-  teams.initialized = true;
   vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
-const sharingSession = (): SupportSession => ({
-  id: "session", status: "active", sharing: true, generation: 1, events: [], busy: false,
-});
-function mount(session: SupportSession, embedded = true, href = "https://support.example/") {
-  teams.embedded = embedded;
-  vi.useFakeTimers();
-  vi.stubGlobal("window", {
-    location: { href }, setTimeout, clearTimeout,
-    history: {
-      replaceState: vi.fn((_state: unknown, _unused: string, replacement: string) => {
-        const next = new URL(replacement, window.location.href);
-        if (next.origin !== new URL(window.location.href).origin) {
-          throw new DOMException("History URL must be same-origin", "SecurityError");
-        }
-        window.location.href = next.href;
-      }),
-    },
-    addEventListener: vi.fn(), removeEventListener: vi.fn(),
-  });
-  client.request.mockResolvedValue(session);
-  hooks.active = true;
-}
-
-it.each(["/", "//"])("connects after redeeming a card link with pathname %s", async path => {
-  const session = sharingSession();
-  mount(session, false, `https://support.example${path}#pair=session.synthetic-code`);
-  client.redeem.mockResolvedValue(session);
-  const tree = await settle();
-
-  expect(client.redeem).toHaveBeenCalledExactlyOnceWith("session.synthetic-code", "test-token");
-  expect(window.location.href).toBe(`https://support.example${path}`);
-  expect(client.request).toHaveBeenCalledWith("/session", expect.anything());
-  expect(renderToStaticMarkup(tree)).not.toContain("Sharing link unavailable");
-  expect(renderToStaticMarkup(tree)).not.toContain("This sharing link is invalid");
-});
-
-it.each([
-  [404, "This sharing link is invalid, expired, or already used."],
-  [500, "The support service could not complete the request."],
-])("reports redemption status %s accurately", async (status, expected) => {
-  mount(sharingSession(), false, "https://support.example/#pair=session.synthetic-code");
-  client.redeem.mockRejectedValue(new ApiError(Number(status)));
-  const tree = await settle();
-
-  expect(renderToStaticMarkup(tree)).toContain(expected);
-  expect(client.request).not.toHaveBeenCalled();
-  if (status === 500) {
-    expect(renderToStaticMarkup(tree)).not.toContain("This sharing link is invalid");
-    expect(renderToStaticMarkup(tree)).not.toContain("SHARING LINK EXPIRED");
-  }
-});
+/** Renders App once with the hook shim and runs any effects whose dependencies changed. */
 function render() {
+  hooks.active = true;
   hooks.cursor = 0;
   const tree = App();
   for (const { index, run } of hooks.effects.splice(0)) {
@@ -159,172 +132,174 @@ function render() {
   }
   return tree;
 }
-async function settle() {
-  for (let i = 0; i < 10; i++) {
+
+/** Re-renders until pending fetches and effects have settled. */
+async function settle(): Promise<ReactElement> {
+  for (let i = 0; i < 12; i++) {
     render();
-    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
   }
   return render();
 }
-function pageSharingButton(tree: ReactNode, label: string): { disabled: boolean; onClick: () => void } {
-  if (Array.isArray(tree)) {
-    for (const child of tree) {
-      try { return pageSharingButton(child, label); } catch { /* Search siblings. */ }
-    }
-  } else if (isValidElement<{ children?: ReactNode; disabled: boolean; onClick: () => void }>(tree)) {
-    if (tree.type === "button" && tree.props.children === label) return tree.props;
-    return pageSharingButton(tree.props.children, label);
-  }
-  throw new Error("Page sharing button not found");
+
+/** Expands hook-free presentational components into host elements so buttons can be found. */
+function expand(node: ReactNode): ReactNode {
+  if (Array.isArray(node)) return node.map(expand);
+  if (!isValidElement<{ children?: ReactNode }>(node)) return node;
+  if (typeof node.type === "function") return expand((node.type as (props: unknown) => ReactNode)(node.props));
+  return { ...node, props: { ...node.props, children: expand(node.props.children) } };
 }
 
-it("stops a page-sharing start if the selected tab navigates during the broker request", async () => {
-  const session = { ...sharingSession(), sharing: false };
-  mount(session, false);
-  vi.stubGlobal("location", { origin: "https://support.example" });
+/** The text content of a rendered node. */
+function text(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(text).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return text(node.props.children);
+  return typeof node === "string" || typeof node === "number" ? String(node) : "";
+}
+
+/** Finds a button by its visible text. */
+function button(tree: ReactNode, label: string): { disabled?: boolean; onClick: () => void } {
+  const found = findButton(expand(tree), label);
+  if (!found) throw new Error(`Button ${label} not found`);
+  return found;
+}
+
+/** Depth-first search for a button whose text contains the label. */
+function findButton(node: ReactNode, label: string): { disabled?: boolean; onClick: () => void } | undefined {
+  if (Array.isArray(node)) return node.map(child => findButton(child, label)).find(Boolean);
+  if (!isValidElement<{ children?: ReactNode; disabled?: boolean; onClick: () => void }>(node)) return undefined;
+  if (node.type === "button" && text(node).includes(label)) return node.props;
+  return findButton(node.props.children, label);
+}
+
+/** Delivers a message from the browser extension to the page's message listener. */
+function extensionMessage(data: Record<string, unknown>) {
+  const listener = vi.mocked(window.addEventListener).mock.calls.filter(([type]) => type === "message").at(-1)![1];
+  (listener as (event: unknown) => void)({
+    source: window, origin: "https://support.example", data: { source: "teams-support-extension", ...data },
+  });
+}
+
+/** Starts sharing a BBC page as if the extension popup selected it. */
+async function shareExtensionPage() {
+  await settle();
+  extensionMessage({ type: "select-page", page: { id: 7, title: "BBC Home", url: "https://www.bbc.com/" } });
+  return settle();
+}
+
+it("sends every broker request with the session cookie and anti-forgery header", async () => {
+  await shareExtensionPage();
+
+  expect(fetchBroker).toHaveBeenCalledWith("/api/sharing", expect.anything());
+  for (const [, init] of fetchBroker.mock.calls) {
+    expect(init.credentials).toBe("same-origin");
+    expect(new Headers(init.headers).get("X-Requested-With")).toBe("XMLHttpRequest");
+  }
+});
+
+it("shows a sign-in link to Easy Auth when the session cookie has expired", async () => {
+  broker.session = 401;
+  const html = renderToStaticMarkup(await settle());
+
+  expect(html).toContain('href="/.auth/login/aad?post_login_redirect_uri=/"');
+  expect(html).toContain(">Sign in</a>");
+  expect(html).not.toContain("Share a browser tab");
+});
+
+it("explains how to start a session when the user has none, and retries on request", async () => {
+  broker.session = 404;
+  const tree = await settle();
+
+  expect(renderToStaticMarkup(tree)).toContain(
+    "No support session yet. Send /share to the support bot in Teams, then refresh this page.");
+  broker.session = activeSession();
+  button(tree, "Refresh").onClick();
+  const html = renderToStaticMarkup(await settle());
+  expect(html).toContain("Share a browser tab");
+  expect(html).not.toContain("No support session yet");
+});
+
+it("shows sharing controls and capture status without any transcript", async () => {
+  const html = renderToStaticMarkup(await settle());
+
+  expect(html).toContain("Share a browser tab");
+  expect(html).toContain("Choose BBC page");
+  expect(html).toContain("End session");
+  expect(html).not.toContain('role="log"');
+  expect(html).not.toContain("transcript");
+  expect(html).not.toContain("<textarea");
+});
+
+it("keeps long-polling after a timeout and uploads a frame when a capture is requested", async () => {
+  extension.capture.mockResolvedValue({ image: "aW1n", contentType: "image/jpeg", pageText: "" });
+  await shareExtensionPage();
+  broker.captureRequests = [204, activeSession({
+    sharing: true, generation: 2, pendingCapture: { id: "cap-1", generation: 2, pageTextAllowed: false },
+  })];
+  const html = renderToStaticMarkup(await settle());
+
+  const polls = fetchBroker.mock.calls.filter(([url]) => url === "/api/capture-request");
+  expect(polls.length).toBeGreaterThanOrEqual(3);
+  const frames = broker.uploads.filter(({ url }) => url.startsWith("/api/frames/"));
+  expect(frames).toHaveLength(1);
+  const [upload] = frames;
+  expect(upload.url).toBe("/api/frames/cap-1");
+  expect(new Headers(upload.init.headers).get("X-Capture-Generation")).toBe("2");
+  expect(extension.capture).toHaveBeenCalledExactlyOnceWith(false);
+  expect(html).toContain("Sent");
+  expect(html).toContain('src="data:image/jpeg;base64,aW1n"');
+});
+
+it("reports an expired capture request once without retrying it", async () => {
+  extension.capture.mockResolvedValue({ image: "aW1n", overview: "b3Y=", contentType: "image/jpeg", pageText: "BBC" });
+  const pending = activeSession({
+    sharing: true, generation: 2, pendingCapture: { id: "cap-1", generation: 2, pageTextAllowed: true },
+  });
+  await shareExtensionPage();
+  const serve = fetchBroker.getMockImplementation()!;
+  fetchBroker.mockImplementation(async (url, init) => url.startsWith("/api/pageframes/") ? reply(404) : serve(url, init));
+  broker.captureRequests = [pending, pending];
+  const html = renderToStaticMarkup(await settle());
+  fetchBroker.mockImplementation(serve);
+
+  expect(html).toContain("This capture request expired. Send /analyse again.");
+  expect(extension.capture).toHaveBeenCalledTimes(1);
+});
+
+it("stops local sharing when the broker reports that sharing stopped elsewhere", async () => {
+  await shareExtensionPage();
+  broker.session = activeSession({ sharing: false, generation: 2 });
+  broker.captureRequests = [broker.session];
+  const html = renderToStaticMarkup(await settle());
+
+  expect(html).toContain("Sharing stopped (the support service restarted or sharing was stopped elsewhere).");
+  expect(extension.request).toHaveBeenCalledWith("stop");
+  expect(html).toContain("Not sharing");
+});
+
+it("stops a page-sharing start if the selected tab closes during the broker request", async () => {
   extension.request.mockImplementation(async (type: string) => type === "list"
     ? { ok: true, pages: [{ id: 1, title: "BBC", url: "https://www.bbc.com/" }] }
     : { ok: true });
-  let finish!: (value: SupportSession) => void;
-  client.post.mockImplementation((_path, body) => body.sharing
-    ? new Promise<SupportSession>(resolve => { finish = resolve; })
-    : Promise.resolve(session));
+  let release!: () => void;
+  broker.sharingHold = new Promise(resolve => { release = resolve; });
+  button(await settle(), "Choose BBC page").onClick();
+  const share = button(await settle(), "Share selected page");
+  expect(share.disabled).toBe(false);
+  share.onClick();
   await settle();
-  const listeners = vi.mocked(window.addEventListener).mock.calls
-    .filter(([type]) => type === "message")
-    .map(([, listener]) => listener as (event: unknown) => void);
-  const status = (ready: boolean) => listeners.at(-1)!({
-    source: window, origin: "https://support.example",
-    data: { source: "teams-support-extension", type: "status", ready },
-  });
-  const choose = pageSharingButton(await settle(), "Choose BBC page");
-  choose.onClick();
-  const button = pageSharingButton(await settle(), "Share selected page");
-  expect(button.disabled).toBe(false);
-  button.onClick();
-  await settle();
-  expect(client.post).toHaveBeenCalledWith("/sharing", { sharing: true });
-  status(false);
-  finish(sharingSession());
-  await settle();
-  const tree = await settle();
-  expect(client.post).toHaveBeenCalledWith("/sharing", { sharing: false });
-  expect(renderToStaticMarkup(tree)).toContain("Page sharing stopped");
-});
+  extensionMessage({ type: "status", ready: false });
+  release();
+  const html = renderToStaticMarkup(await settle());
 
-it("keeps capture controls and a read-only transcript, with no browser command UI", () => {
-  vi.stubGlobal("window", { location: { href: "https://support.example/" } });
-  const html = renderToStaticMarkup(createElement(App));
-  expect(html).toContain("Share a browser tab");
+  expect(html).toContain("Page sharing stopped");
   expect(html).toContain("Not sharing");
-  expect(html).not.toContain("Stop sharing");
-  expect(html).toContain("End session");
-  expect(html).toContain('aria-label="Support conversation"');
-  expect(html).toContain("Read-only transcript.");
-  expect(html).not.toContain("Send screenshot to Teams");
-  expect(html).toContain("They are not posted into your Teams chat.");
-  expect(html).not.toContain("<textarea");
-  expect(html).not.toContain("<form");
-  expect(html).not.toMatch(/<button\b[^>]*>[^<]*Send message/);
-  expect(html).not.toContain("Analyze screen");
+  const sharingBodies = fetchBroker.mock.calls.filter(([url]) => url === "/api/sharing").map(([, init]) => JSON.parse(String(init.body)));
+  expect(sharingBodies).toEqual([{ sharing: true }, { sharing: false }]);
 });
 
-it("renders the Teams tab as a launcher and transcript without capture controls", () => {
-  teams.embedded = true;
-  vi.stubGlobal("window", { location: { href: "https://support.example/" } });
+it("renders the initial page before the session loads", () => {
   const html = renderToStaticMarkup(createElement(App));
-  expect(html).toContain("Open sharing app");
-  expect(html).not.toContain("Send screenshot to Teams");
-  expect(html).toContain("This tab stays connected to your Teams identity.");
-  expect(html).toContain('aria-label="Support conversation"');
-  expect(html).not.toContain("Share a browser tab");
-  expect(html).not.toContain('aria-label="Local preview of your shared browser tab"');
-});
-
-it.each([true, false])("ignores legacy screenshot-post requests (embedded=%s)", async embedded => {
-  const legacySession = {
-    ...sharingSession(),
-    graphPostRequest: { id: "legacy-request", status: "pending", expiresAt: Date.now() + 60_000, generation: 1 },
-  };
-  mount(legacySession, embedded);
-  const tree = await settle();
-
-  expect(client.post).not.toHaveBeenCalled();
-  expect(renderToStaticMarkup(tree)).not.toContain("Send screenshot to Teams");
-  expect(renderToStaticMarkup(tree)).toContain("screenshots use only the secure back-channel");
-});
-
-function buttonByAriaLabel(tree: ReactNode, label: string): { onClick: () => void } {
-  if (Array.isArray(tree)) {
-    for (const child of tree) {
-      try { return buttonByAriaLabel(child, label); } catch { /* Search siblings. */ }
-    }
-  } else if (isValidElement<{ children?: ReactNode; "aria-label"?: string; onClick: () => void }>(tree)) {
-    if (tree.type === "button" && tree.props["aria-label"] === label) return tree.props;
-    return buttonByAriaLabel(tree.props.children, label);
-  }
-  throw new Error(`Button ${label} not found`);
-}
-
-it("starts BBC page sharing when the extension popup selects a page", async () => {
-  const session = { ...sharingSession(), sharing: false };
-  mount(session, false);
-  vi.stubGlobal("location", { origin: "https://support.example" });
-  extension.request.mockResolvedValue({ ok: true });
-  client.post.mockResolvedValue({ ...session, sharing: true, generation: 2 });
-  await settle();
-  const listeners = vi.mocked(window.addEventListener).mock.calls
-    .filter(([type]) => type === "message")
-    .map(([, listener]) => listener as (event: unknown) => void);
-  listeners.at(-1)!({
-    source: window,
-    origin: "https://support.example",
-    data: {
-      source: "teams-support-extension",
-      type: "select-page",
-      page: { id: 7, title: "BBC Home", url: "https://www.bbc.com/" },
-    },
-  });
-  const tree = await settle();
-  expect(client.post).toHaveBeenCalledWith("/sharing", { sharing: true });
-  expect(renderToStaticMarkup(tree)).toContain("BBC Home");
-  expect(renderToStaticMarkup(tree)).toContain("captures on request");
-});
-
-it("does not retry a failed pending capture and reports 404 capture upload as expired", async () => {
-  const session = { ...sharingSession(), sharing: false };
-  mount(session, false);
-  vi.stubGlobal("location", { origin: "https://support.example" });
-  extension.request.mockResolvedValue({ ok: true });
-  const active = { ...session, sharing: true, generation: 2 };
-  client.post.mockImplementation((path: string) =>
-    path === "/sharing" ? Promise.resolve(active) : Promise.reject(new ApiError(404)));
-  extension.capture.mockResolvedValue({
-    image: "aW1n", overview: "b3Y=", contentType: "image/jpeg", pageText: "BBC",
-  });
-  await settle();
-  const listeners = vi.mocked(window.addEventListener).mock.calls
-    .filter(([type]) => type === "message")
-    .map(([, listener]) => listener as (event: unknown) => void);
-  listeners.at(-1)!({
-    source: window,
-    origin: "https://support.example",
-    data: {
-      source: "teams-support-extension",
-      type: "select-page",
-      page: { id: 7, title: "BBC Home", url: "https://www.bbc.com/" },
-    },
-  });
-  await settle();
-  client.request.mockResolvedValue({
-    ...active,
-    pendingCapture: { id: "cap-1", generation: 2, pageTextAllowed: true },
-  });
-  await vi.advanceTimersByTimeAsync(1000);
-  let tree = await settle();
-  expect(renderToStaticMarkup(tree)).toContain("This capture request expired. Send /analyse again.");
-  expect(renderToStaticMarkup(tree)).not.toContain("No paired support session");
-  await vi.advanceTimersByTimeAsync(2000);
-  tree = await settle();
-  expect(extension.capture).toHaveBeenCalledTimes(1);
+  expect(html).toContain("Connecting…");
+  expect(html).toContain("End session");
 });

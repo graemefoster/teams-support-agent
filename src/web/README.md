@@ -22,30 +22,28 @@ MSBuild targets run the Vite production build and publish `src/web/dist` into
 ASP.NET Core's `wwwroot`. Start `SupportWeb.dll`, not the Vite development
 server. Coordinate restore, build, test, and deployment from the repository root.
 
-Set the broker's `PUBLIC_URL` to the final public HTTPS origin and register that
-origin followed by `/` as an Entra SPA redirect URI. The UI derives its redirect
-URI from the current origin, so changing the App Service hostname requires no
-frontend source changes. Configuration remains supplied by `/api/config`.
+## Authentication and session flow
 
-The broker supplies public `tenantId`, `clientId`, and delegated `scope` configuration
-at `/api/config`. Register the public origin followed by `/` as an Entra **SPA**
-redirect URI. Authentication uses MSAL Browser 4, authorization code + PKCE,
-session-storage caching, and bearer headers. Initial interactive sign-in and
-re-consent require a button click; background API calls never launch sign-in.
-Redirect sign-in is available only in the standalone browser.
+App Service Easy Auth signs the user in and sets a same-origin session cookie; the
+SPA has no MSAL, Teams SDK, pairing code, or `/api/config` dependency. Every API
+call is a same-origin `fetch` with `credentials: "same-origin"`, `cache: "no-store"`
+and `X-Requested-With: XMLHttpRequest`. A 401 (for example, an expired Easy Auth
+session) shows a Sign in link to `/.auth/login/aad?post_login_redirect_uri=/`.
 
-The Teams SDK loads and initializes only inside an iframe. Host initialization is
-best effort; standalone capture never depends on Teams. Popup policy and
-third-party storage restrictions can prevent embedded sign-in; open the browser
-companion in that case. MSAL 5 is intentionally not selected: its redirect-bridge
-BroadcastChannel popup transport has cross-origin iframe storage-partition limits.
-Updating it requires an explicit embedded-auth strategy and a bundled bridge page.
+The page loads `GET /api/session` once. A 404 means the user has no support session
+yet: send `/share` to the bot in Teams, then refresh. While the session is live the
+page long-polls `GET /api/capture-request` (204 after up to 30 seconds with no
+change), re-issuing it immediately and backing off for a few seconds after network
+errors. A response begun before a local sharing change is discarded and replaced
+by a fresh `/api/session` snapshot. When a capture is pending for the generation
+this window shares, the page captures and uploads one frame. There is no transcript;
+the conversation stays in Teams.
 
-The pairing link contains only an opaque reference, not credentials. A successful
-pairing removes `pair` from the address bar. A redirect temporarily keeps that
-reference in session storage. An already-consumed reference does not bypass pairing;
-the authenticated user's existing session can still be retrieved from `/api/session`.
-The Teams tab can open the same public origin in the standalone browser.
+Source layout: `App.tsx` composes `useSupportSession` (session load and long poll,
+via `sessionWatcher.ts`), `useSharing` (local media, extension sharing, generation
+fencing, serialized sharing mutations), `useCaptureRequests` (answers each capture
+request once, via `captureUpload.ts`), and the presentational `SharingControls`,
+`CapturePreview`, and `SessionNotices` components.
 
 ## Capture safety
 
@@ -59,9 +57,9 @@ The Teams tab can open the same public origin in the standalone browser.
   screenshot archive are created.
 - Stop immediately stops tracks, detaches preview, invalidates local work, and
   aborts uploads before posting sharing=false. Stop remains available during
-  sign-in failure, screen selection, upload, and network outages.
+  screen selection, upload, and network outages.
 - Mutations are serialized so Stop/End cannot be overtaken by an in-flight Start.
-  Poll responses begun before a mutation are discarded.
+  Long-poll responses begun before a mutation are discarded.
 - Reload never starts capture or writes sharing=false. Another browser may own
   the sharing session; only an explicit Stop or the local track-ended event revokes
   broker sharing. A server-generation change stops the old local stream without
@@ -69,14 +67,15 @@ The Teams tab can open the same public origin in the standalone browser.
 - Unmount/pagehide stop local tracks and abort work. Browser teardown cannot
   guarantee a network acknowledgement; pending server requests must expire.
 - Stop cannot recall content already submitted to the model. End deletes the
-  app-owned transcript through the broker, not Teams/provider history.
+  support session through the broker, not Teams/provider history.
 
 ## Validation and remaining integration checks
 
 Focused Vitest tests cover dimensions, freshness, timeout, cancellation, late
-encoding, image-size limits, bearer transport, and sanitized API errors.
-Real Entra sign-in, Teams desktop/web host behavior, OS screen-picker permissions,
+encoding, image-size limits, cookie transport with the anti-forgery header, the
+sign-in and no-session states, the capture-request long poll, and sanitized API
+errors. Real Easy Auth sign-in, OS screen-picker permissions,
 capture after minimizing/suspending, and end-to-end model delivery need a configured
 broker and manual Edge/Chrome testing on Windows/macOS. An unchanged or background
 screen that produces no new frame fails visibly instead of returning an old image.
-The live transcript polls every second; polling carries text/session metadata only.
+The long poll carries session metadata only; frames are uploaded only on request.
