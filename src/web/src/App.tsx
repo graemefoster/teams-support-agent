@@ -113,7 +113,7 @@ export function App() {
           {support.session?.busy && <span className="pill" role="status">Working…</span>}</div>
         <CapturePreview video={sharing.video} mode={sharing.mode} starting={sharing.starting} sharedPage={sharing.sharedPage}
           captureStatus={sharing.captureStatus} lastImage={sharing.lastImage} />
-        <SharingControls mode={sharing.mode} starting={sharing.starting} canStart={!support.session?.sharing}
+        <SharingControls mode={sharing.mode} starting={sharing.starting}
           pages={sharing.pages} selectedPage={sharing.selectedPage}
           onShareScreen={() => { void sharing.startScreenShare(); }} onChoosePage={() => { void sharing.choosePage(); }}
           onSelectPage={sharing.selectPage} onSharePage={() => { void sharing.startPageShare(); }}

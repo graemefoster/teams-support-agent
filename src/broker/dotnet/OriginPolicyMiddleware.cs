@@ -40,11 +40,14 @@ public sealed class OriginPolicyMiddleware(
     private bool IsAllowed(string origin, HttpRequest request) =>
         origin == (_publicOrigin ?? $"{request.Scheme}://{request.Host}") || origin == _developmentOrigin;
 
-    /// <summary>Disables sniffing, referrers and caching for every response.</summary>
+    /// <summary>
+    /// Disables sniffing and caching, and limits referrers to same-origin requests: Easy Auth rejects
+    /// cookie-authenticated POSTs without a same-site Referer as cross-site request forgery.
+    /// </summary>
     private static void AddHardeningHeaders(HttpResponse response)
     {
         response.Headers.XContentTypeOptions = "nosniff";
-        response.Headers["Referrer-Policy"] = "no-referrer";
+        response.Headers["Referrer-Policy"] = "same-origin";
         response.Headers.CacheControl = "no-store";
     }
 

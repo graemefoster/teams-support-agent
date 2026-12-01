@@ -5,8 +5,6 @@ import type { ShareMode } from "./useSharing";
 export interface SharingControlsProps {
   mode: ShareMode;
   starting: boolean;
-  /** Whether sharing may start: a live session exists and no other window is sharing. */
-  canStart: boolean;
   pages: ExtensionPage[] | null;
   selectedPage: string;
   onShareScreen: () => void;
@@ -31,12 +29,15 @@ function PagePicker({ pages, selectedPage, starting, onSelectPage, onSharePage }
   );
 }
 
-/** Start sharing (a browser tab or an extension page) and Stop sharing controls. */
+/**
+ * Start sharing (a browser tab or an extension page) and Stop sharing controls. Starting always
+ * takes over: the broker issues a new generation and any other sharing window stops itself.
+ */
 export function SharingControls(props: SharingControlsProps) {
   if (props.mode !== "none") {
     return <button className="stop-button wide" onClick={props.onStop}>■ Stop sharing</button>;
   }
-  const disabled = !props.canStart || props.starting;
+  const disabled = props.starting;
   return (
     <>
       <button className="primary wide" disabled={disabled} onClick={props.onShareScreen}>
