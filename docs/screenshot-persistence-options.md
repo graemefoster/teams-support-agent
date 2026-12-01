@@ -1,0 +1,47 @@
+# Screenshot persistence and control options
+
+This matrix records an architecture discussion, not a verified inventory of the
+deployed Azure resources. Foundry storage implementation details, retention
+defaults, and available controls need validation against the deployed setup.
+
+## Persistence by layer
+
+| Layer | What may be stored | Lifetime discussed | Controls / options |
+|---|---|---|---|
+| Browser companion | Shared-tab video and captured screenshot in browser memory. | While sharing/capturing. | Tab-only capture; explicit consent; stop tracks and invalidate pending captures on Stop sharing. No screenshot archive in browser storage. |
+| Broker session storage - Azure Tables | Conversation text, session metadata, pairing and command state, not screenshot bytes. | Until session cleanup. | Tenant/user isolation; delete app-owned history on session end; retention sweep; redact sensitive text before storing it. |
+| Screenshot relay - Azure Blob Storage | Raw screenshot bytes handed from the companion to the screen specialist. | Intended to be seconds, with expiry cleanup. | Dedicated ephemeral account; delete-on-consume; short broker retention; lifecycle backstop; disable soft delete, versioning and backups where the retention requirement demands it. Managed-identity access; network restrictions and encryption controls as required. |
+| Foundry Responses gateway | Text requests, responses and response/conversation identifiers. Screenshot bytes are fetched separately inside the specialist, rather than included in the orchestrator's gateway request. | Platform/configuration dependent. | Verify actual stored payloads; use supported response/conversation deletion and retention controls. Assess customer-owned storage, private networking and encryption where supported by the selected Foundry setup. |
+| Screen-specialist agent session/history | Raw screenshot content. Confirmed indirectly on 2026-12-01: `InMemoryChatHistoryProvider` history is saved to Foundry's `agent-framework/sessions` state store after each turn, and a follow-up turn with no new capture sent 7,517 input tokens versus 7,340 for the capture turn, so the earlier images are re-sent on every follow-up. Local filesystem storage is also possible when configured. | Until the Foundry session state is deleted; ending the support session does not delete it. | Option A: retain visual history with short retention, access isolation and explicit cleanup. Option B: strip image content before persistence and retain only redacted text observations. |
+| Azure OpenAI model inference | Screenshot and prompt submitted for vision inference. Provider monitoring is separate from application response storage. | Application response storage is disabled through `store=false`; monitoring retention depends on the resource's applicable policy. | Verify `store=false`; assess eligibility for modified abuse monitoring; select appropriate deployment geography and network controls. `store=false` alone does not establish zero retention. |
+| Teams chat | Agent guidance and observations as text, not screenshot attachments in this design. | Organization's Microsoft 365 retention policies. | Redact sensitive details before delivery; apply Teams retention policies. Deleting broker history does not delete Teams messages. |
+
+## Main design options
+
+| Option | Visual follow-ups | Persisted screenshot content | Trade-off |
+|---|---|---|---|
+| A - Retain multimodal session history | Can revisit details from the previous screenshot without recapturing. | May exist in the agent session store beyond the Blob handoff. | Richer follow-ups, but requires explicit retention, deletion and storage governance. |
+| B - Persist redacted text observations only | Answers from the saved observation; needs a fresh capture for details not recorded. | Removed from persisted agent history; temporary relay and inference handling still exist. | Less retained sensitive data, but reduced visual recall. |
+| B variant - Keep images in container RAM only | Available while that process/session remains alive. | No deliberate image persistence in agent history. | Loses visual context on restart or scale-out unless another capture is requested. |
+
+Deleting the relay Blob does not prove the screenshot is gone everywhere.
+Agent-session serialization and model-provider retention must be assessed
+separately.
+
+## Capture method and central admin policy
+
+Each capture method can be blocked by browser or device policy that the
+customer's IT administrators control centrally. Policy names below are from the
+Microsoft Edge and Apple deployment documentation; the effect on this
+extension has not been tested against a managed device.
+
+| Capture method | What it provides | Central admin can block it with | Likelihood in a managed estate |
+|---|---|---|---|
+| Companion page `getDisplayMedia()` (user picks a tab or screen) | Pixels of the chosen surface only: no URL, page text or full-page overview. User must pick the surface each time. | Edge [`ScreenCaptureAllowed`](https://learn.microsoft.com/deployedge/microsoft-edge-policies/screencaptureallowed) = false makes screen-share APIs fail. An origin can be exempted with `ScreenCaptureAllowedByOrigins` / `TabCaptureAllowedByOrigins`. macOS MDM can deny the browser Screen Recording ([PPPC payload](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)). | Low to medium. An origin exemption is a small, routine request. |
+| Browser extension using `chrome.debugger` (current) | Visible area at device resolution, page text, full-page overview, background tabs. | [`DeveloperToolsAvailability`](https://learn.microsoft.com/deployedge/microsoft-edge-policies/developertoolsavailability) = 2 explicitly covers "CDP connections through the chrome.debugger extension API". [`ExtensionSettings`](https://learn.microsoft.com/deployedge/microsoft-edge-policies/extensionsettings) `blocked_permissions: ["debugger"]`, `ExtensionInstallBlocklist` or allowlist-only installs. Users also see a "started debugging this browser" banner. | **High.** Disabled developer tools and extension allowlists are common baselines, and security teams object to the `debugger` permission. |
+| Browser extension using `tabs.captureVisibleTab` | Visible area of the active tab in a focused window only. | Extension install policy (as above). | Medium. Rejected: no background-tab or full-page capture. |
+| Native client application (Windows Graphics Capture / macOS ScreenCaptureKit) | Any window or screen the user selects, independent of the browser and its policies. | App control: Intune, AppLocker or WDAC on Windows. macOS MDM can deny Screen Recording but cannot silently grant it; the user approves once. | Not a blocker once IT deploys it, because deployment is the approval. Without IT deployment it cannot run. |
+
+Conclusion: anything beyond user-picked pixels depends on the `debugger`
+extension, which is likely to be blocked by central policy. A properly deployed
+client application is the reliable path for a production rollout.
