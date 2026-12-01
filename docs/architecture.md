@@ -29,7 +29,7 @@ never enter the orchestrator's transcript.
 | N8 | Broker API + companion host (`src/broker/dotnet`) | User-assigned MI `teams-support-broker` | App Service `teams-support-*`, same plan, VNet-integrated, Easy Auth | Table and Blob (N9) |
 | N9 | Storage `tssupport*` | – | Storage account, public access and shared keys disabled | Table `SupportSessions`; Blob `support-screenshots` (≤ 5 min) |
 | N10 | Screen Specialist (`src/screen-agent/dotnet`) | Foundry agent identity | Foundry hosted agent `teams-support-screen-specialist` | Foundry Responses and session state, text only (screenshots stripped) |
-| N11 | `gpt-5.4` | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
+| N11 | Chat model. Any deployment that does the job at the lowest price; `gpt-5.4` today. Set per app with `MODEL_DEPLOYMENT`: the orchestrator needs text only, the specialist needs image input. | – | Azure OpenAI deployment in the Foundry account | Not stored (`store=false`) |
 | N12 | AI Gateway | Gateway MI | API Management (resource group `publicfoundry`), MCP API | Own App Insights |
 | N13 | Application Insights `appi-teams-support-*` | – | Local auth disabled | 30 days |
 | N14 | Log Analytics `log-teams-support-*` | – | Workspace behind N13 | 30 days |
@@ -43,10 +43,10 @@ never enter the orchestrator's transcript.
 | F3 | Orchestrator → Teams (Bot Connector `serviceUrl`) | HTTPS | Orchestrator MI (`UserManagedIdentity`) | Bot Connector accepts tokens for the bot app id | Replies and the `/share` card (plain companion link), subject to the delivery fence |
 | F4 | Orchestrator → broker `/internal/*` | HTTPS REST | MI token, scope `{API_CLIENT_ID}/.default`; validated by Easy Auth | App-only token from `TENANT_ID` whose `oid` is `AGENT_PRINCIPAL_ID` (and `azp` is `AGENT_CLIENT_ID`) | Session bind, transcript, commands (claim/complete/fail/delivery), specialist response id |
 | F5 | Orchestrator → specialist | Foundry Responses API | MI token, scope `https://ai.azure.com/.default` | **Azure AI User** on the Foundry project | Request text, `previous_response_id`, `support_capture_authorized` metadata |
-| F6 | Orchestrator → `gpt-5.4` | Responses API (`store=false`) | MI token, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Manager and advisor prompts (text) |
+| F6 | Orchestrator → model | Responses API (`store=false`) | MI token, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Manager and advisor prompts (text) |
 | F7 | Specialist → AI Gateway | MCP streamable HTTP | Agent identity token, scope `https://ai.gateway.azure.com/.default` | Gateway policy | `capture_shared_screen` call |
 | F8 | AI Gateway → broker `/internal/mcp` | MCP streamable HTTP | Gateway MI token for the API; validated by Easy Auth | Gateway MI in `ADDITIONAL_SERVICE_PRINCIPAL_IDS`; the tool runs only if the orchestrator authorized capture for that command | Screenshot(s) and page text |
-| F9 | Specialist → `gpt-5.4` | Responses API (`store=false`) | Agent identity, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Prompt, images, page text |
+| F9 | Specialist → model | Responses API (`store=false`) | Agent identity, scope `https://cognitiveservices.azure.com/.default` | **Cognitive Services OpenAI User** | Prompt, images, page text |
 | F10 | Companion → Entra | OpenID Connect (Easy Auth redirect) | User sign-in | Tenant of the API app registration (v2 issuer) | Easy Auth session |
 | F11 | Companion → broker `/api/*` | HTTPS, same origin | Easy Auth session cookie; broker reads `X-MS-CLIENT-PRINCIPAL` | Signed-in user of `TENANT_ID`; owner = `tid` + `oid`; POSTs need `X-Requested-With` | Session status, sharing flag, capture long poll, frame uploads; never the transcript |
 | F12 | Capture client ↔ companion | Extension: `window.postMessage` via content-script bridge | Extension accepts only the companion origin the user connected | Only the tab the user chose, on allow-listed hosts | Tab screenshot, overview, page text (Markdown) |
@@ -70,7 +70,7 @@ never enter the orchestrator's transcript.
    the companion, long-polling `GET /api/capture-request` (F11), uploads a fresh frame to
    `/api/frames/{id}` or `/api/pageframes/{id}`. The broker validates it, stores it briefly in
    Blob (F13), returns it in the MCP result and deletes it.
-6. The specialist answers with `gpt-5.4` (F9). The orchestrator completes the command and replies
+6. The specialist answers using the model (F9). The orchestrator completes the command and replies
    in the original conversation (F3), subject to the delivery fence: stale or stopped commands are
    not delivered.
 
