@@ -56,6 +56,13 @@ describe("apiRequest", () => {
     await expect(apiRequest("/session")).rejects.toBeInstanceOf(SignInRequired);
   });
 
+  it("reports Easy Auth's empty 403 as an expired sign-in but keeps broker 403s as errors", async () => {
+    respond(new Response(null, { status: 403, headers: { "content-length": "0" } }));
+    await expect(apiRequest("/session")).rejects.toBeInstanceOf(SignInRequired);
+    respond(new Response(JSON.stringify({ code: "forbidden", message: "No." }), { status: 403 }));
+    await expect(apiRequest("/session")).rejects.toBeInstanceOf(ApiError);
+  });
+
   it("explains 404 as a missing support session", async () => {
     respond(new Response(null, { status: 404 }));
     await expect(apiRequest("/session")).rejects.toThrow(

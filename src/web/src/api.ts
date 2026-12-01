@@ -65,15 +65,25 @@ async function readBody<T>(response: Response): Promise<T | undefined> {
 }
 
 /**
+ * Detects an Easy Auth rejection of an unauthenticated XHR request: App Service answers 401,
+ * or 403 with an empty body, whereas broker authorization failures always carry a JSON body.
+ */
+function isSignInRejection(response: Response): boolean {
+  return response.status === 401 ||
+    (response.status === 403 && response.headers.get("content-length") === "0");
+}
+
+/**
  * Calls the same-origin broker API with the Easy Auth session cookie.
- * Resolves to `undefined` for 204 responses and throws {@link SignInRequired} on 401.
+ * Resolves to `undefined` for 204 responses and throws {@link SignInRequired} when Easy Auth
+ * rejects the request as unauthenticated.
  */
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T | undefined> {
   init.signal?.throwIfAborted();
   const headers = new Headers(init.headers);
   headers.set("X-Requested-With", "XMLHttpRequest");
   const response = await fetch(`/api${path}`, { ...init, headers, cache: "no-store", credentials: "same-origin" });
-  if (response.status === 401) throw new SignInRequired();
+  if (isSignInRejection(response)) throw new SignInRequired();
   if (!response.ok) throw new ApiError(response.status, await brokerMessage(response));
   return readBody<T>(response);
 }
