@@ -1,5 +1,5 @@
 using System.Text.Json;
-using SkiaSharp;
+using StbImageWriteSharp;
 using TeamsSupport.Web;
 
 namespace SupportWeb.Tests;
@@ -313,10 +313,8 @@ public sealed class BrokerTests
 
     private static byte[] Png()
     {
-        using var bitmap = new SKBitmap(4, 4);
-        bitmap.Erase(SKColors.White);
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        return data.ToArray();
+        using var stream = new MemoryStream();
+        new ImageWriter().WritePng(new byte[4 * 4 * 4], 4, 4, ColorComponents.RedGreenBlueAlpha, stream);
+        return stream.ToArray();
     }
 }

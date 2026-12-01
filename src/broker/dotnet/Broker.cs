@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using SkiaSharp;
 
 namespace TeamsSupport.Web;
 
@@ -372,22 +371,7 @@ public sealed class Broker(
         {
             foreach (var image in overview is null ? new[] { bytes } : new[] { bytes, overview })
             {
-                try
-                {
-                    using var data = SKData.CreateCopy(image);
-                    using var codec = SKCodec.Create(data);
-                    var expected = contentType == "image/png"
-                        ? SKEncodedImageFormat.Png
-                        : SKEncodedImageFormat.Jpeg;
-                    if (codec is null ||
-                        Math.Max(codec.Info.Width, codec.Info.Height) > 1920 ||
-                        codec.Info.Width < 1 || codec.Info.Height < 1 ||
-                        codec.EncodedFormat != expected)
-                    {
-                        throw new InvalidDataException();
-                    }
-                }
-                catch (Exception error) when (error is InvalidDataException or ArgumentException)
+                if (!FrameImage.IsAcceptedFrame(image, contentType))
                 {
                     throw ApiException.Invalid(
                         "Each frame must be a valid JPEG or PNG with longest edge at most 1920 pixels.");

@@ -5,7 +5,7 @@ using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.Extensions.Options;
-using SkiaSharp;
+using StbImageWriteSharp;
 using TeamsSupport.Web;
 
 namespace SupportWeb.Tests;
@@ -173,11 +173,9 @@ public sealed class ScreenshotStoreTests : IAsyncLifetime
 
     private static Frame Png()
     {
-        using var bitmap = new SKBitmap(4, 4);
-        bitmap.Erase(SKColors.White);
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        return new Frame(data.ToArray(), "image/png");
+        using var stream = new MemoryStream();
+        new ImageWriter().WritePng(new byte[4 * 4 * 4], 4, 4, ColorComponents.RedGreenBlueAlpha, stream);
+        return new Frame(stream.ToArray(), "image/png");
     }
 
     private sealed class TestClock : TimeProvider

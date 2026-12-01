@@ -9,7 +9,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using SkiaSharp;
+using StbImageWriteSharp;
 using TeamsSupport.ScreenSpecialist;
 
 namespace ScreenSpecialist.Tests;
@@ -200,11 +200,9 @@ public sealed class ScreenSpecialistHostingTests
 
         private static byte[] CreateTestPng()
         {
-            using var bitmap = new SKBitmap(16, 16);
-            bitmap.Erase(SKColors.DarkSlateBlue);
-            using var image = SKImage.FromBitmap(bitmap);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-            return data.ToArray();
+            using var stream = new MemoryStream();
+            new ImageWriter().WritePng(new byte[16 * 16 * 4], 16, 16, ColorComponents.RedGreenBlueAlpha, stream);
+            return stream.ToArray();
         }
     }
 

@@ -3,7 +3,7 @@ using Azure.Core;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using SkiaSharp;
+using StbImageSharp;
 
 namespace TeamsSupport.ScreenSpecialist;
 
@@ -244,8 +244,8 @@ public sealed class ScreenBrokerClient(
     }
 
     /// <summary>
-    /// Validates that a screenshot is a non-empty JPEG or PNG of at most 4 MiB whose decoded
-    /// format matches its declared content type and whose longest side is at most 1920 pixels.
+    /// Validates that a screenshot is a non-empty JPEG or PNG of at most 4 MiB whose signature
+    /// matches its declared content type and whose header reports a longest side of at most 1920 pixels.
     /// </summary>
     public static void ValidateImage(byte[] data, string contentType)
     {
@@ -256,18 +256,24 @@ public sealed class ScreenBrokerClient(
                 "Invalid screenshot format or size.");
         }
 
-        using var imageData = SKData.CreateCopy(data);
-        using var codec = SKCodec.Create(imageData);
-        var expected = contentType == "image/png"
-            ? SKEncodedImageFormat.Png
-            : SKEncodedImageFormat.Jpeg;
-        if (codec is null || codec.EncodedFormat != expected ||
-            Math.Max(codec.Info.Width, codec.Info.Height) > 1920 ||
-            codec.Info.Width < 1 || codec.Info.Height < 1)
+        if (!HasSignatureFor(data, contentType) || !HasAcceptedDimensions(data))
         {
             throw new InvalidDataException(
                 "Invalid screenshot dimensions or content.");
         }
+    }
+
+    /// <summary>Checks the file signature against the declared JPEG or PNG content type.</summary>
+    private static bool HasSignatureFor(byte[] data, string contentType) => contentType == "image/png"
+        ? data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        : data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]);
+
+    /// <summary>Reads the header dimensions without decoding pixels and checks both edges are 1–1920 pixels.</summary>
+    private static bool HasAcceptedDimensions(byte[] data)
+    {
+        using var stream = new MemoryStream(data, writable: false);
+        var info = ImageInfo.FromStream(stream);
+        return info is { Width: >= 1 and <= 1920, Height: >= 1 and <= 1920 };
     }
 }
 

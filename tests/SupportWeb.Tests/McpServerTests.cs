@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using SkiaSharp;
+using StbImageWriteSharp;
 using TeamsSupport.Web;
 
 namespace SupportWeb.Tests;
@@ -172,10 +172,8 @@ public sealed class McpServerTests
 
     private static byte[] ValidPng()
     {
-        using var bitmap = new SKBitmap(2, 2);
-        bitmap.Erase(SKColors.CornflowerBlue);
-        using var image = SKImage.FromBitmap(bitmap);
-        using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
-        return encoded.ToArray();
+        using var stream = new MemoryStream();
+        new ImageWriter().WritePng(new byte[2 * 2 * 4], 2, 2, ColorComponents.RedGreenBlueAlpha, stream);
+        return stream.ToArray();
     }
 }
