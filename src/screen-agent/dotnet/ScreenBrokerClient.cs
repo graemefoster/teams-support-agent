@@ -143,8 +143,13 @@ public sealed class ScreenBrokerClient(
                 client,
                 ownsHttpClient: false);
 
+            // The AI Gateway tool server only negotiates 2025-06-18 and rejects the
+            // 2026-07-28 server/discover probe with 400. A pinned version must match
+            // exactly or the handshake fails.
             _cachedMcpClient = await McpClient.CreateAsync(
-                transport, cancellationToken: cancellationToken);
+                transport,
+                new McpClientOptions { ProtocolVersion = "2025-06-18" },
+                cancellationToken: cancellationToken);
             _cachedTokenExpiresOn = expiresOn;
             return _cachedMcpClient;
         }
