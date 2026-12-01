@@ -115,7 +115,7 @@ public sealed class ScreenSpecialistClient(
         yield return new ScreenSpecialistStreamEvent(
             StatusUpdate: captureAuthorized
                 ? "Capturing your shared browser tab…"
-                : "Checking your previous screen context…");
+                : "Checking the earlier screen analysis…");
 
         using var request = await CreateRequestAsync(
             sessionId, commandId, input, captureAuthorized, stream: true, cancellationToken);
@@ -301,7 +301,7 @@ public sealed class ScreenSpecialistClient(
         yield return new ScreenSpecialistStreamEvent(
             StatusUpdate: state.CaptureAuthorized
                 ? "Screenshot captured — inspecting screen details…"
-                : "Reading previous screen context…");
+                : "Reviewing the earlier screen analysis…");
     }
 
     /// <summary>Yields a text chunk, preceded once by a "drafting" status.</summary>

@@ -275,7 +275,7 @@ public sealed class MagenticSupportOrchestrator(
             transcript.SpecialistInvoked = true;
             await progress.ReportAsync(analyze
                 ? "Capturing your shared browser tab…"
-                : "Checking your previous screen context…", cancellationToken);
+                : "Checking the earlier screen analysis…", cancellationToken);
         }
         else if (invoked.ExecutorId.StartsWith("SupportAdvisor", StringComparison.Ordinal))
         {
