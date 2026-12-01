@@ -76,6 +76,7 @@ vi.mock("./teams", () => ({
 vi.mock("./extension", () => ({
   extensionRequest: extension.request,
   captureExtensionPage: extension.capture,
+  setExtensionReporter: () => undefined,
 }));
 
 afterEach(() => {

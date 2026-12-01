@@ -4,7 +4,7 @@ import type { SupportSession } from "./api";
 import { initializeAuth, SignInRequired, TeamsSignInError } from "./auth";
 import type { AuthClient } from "./auth";
 import { captureFrame, requireTabCapture, requestTabCapture, TabCaptureError } from "./capture";
-import { captureExtensionPage, extensionRequest } from "./extension";
+import { captureExtensionPage, extensionRequest, setExtensionReporter } from "./extension";
 import type { ExtensionPage } from "./extension";
 import { getTeamsAuthToken, initializeTeams, isEmbedded, openCompanion } from "./teams";
 
@@ -120,6 +120,7 @@ export function App() {
         const client = await initializeAuth(inTeams ? getTeamsAuthToken : undefined, companionSession);
         if (!mounted.current) return;
         api.current = new Api(client);
+        setExtensionReporter((event, detail) => api.current?.diagnostic?.(event, detail));
         setAuth(client);
         setCompanion(client.companion);
         setConnection(client.signedIn ? "Connecting" : "Not signed in");
@@ -290,6 +291,8 @@ export function App() {
     const extension = extensionMode.current;
     const client = api.current;
     setCapturing(true);
+    client.diagnostic?.("capture_start",
+      `capture=${pending.id} generation=${pending.generation} mode=${extension ? "extension" : "tab"} page_text=${pending.pageTextAllowed === true}`);
     void (async () => {
       try {
         if (extension) {
@@ -324,7 +327,10 @@ export function App() {
             signal: controller.signal,
           });
         }
+        client.diagnostic?.("capture_uploaded", `capture=${pending.id}`);
       } catch (cause) {
+        client.diagnostic?.("capture_failed",
+          `capture=${pending.id} error=${cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)}`);
         if (cause instanceof TabCaptureError) {
           await stopSharing();
           report(cause);

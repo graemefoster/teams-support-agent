@@ -105,7 +105,8 @@ builder.Services.AddHostedService<ScreenshotCleanupService>();
 builder.Services.AddSingleton<ISessionStore>(new AzureTableSessionStore(table, tenantId));
 builder.Services.AddSingleton(services => new Broker(
     services.GetRequiredService<ISessionStore>(), tenantId,
-    services.GetRequiredService<IScreenshotStore>()));
+    services.GetRequiredService<IScreenshotStore>(),
+    logger: services.GetRequiredService<ILogger<Broker>>()));
 builder.Services.AddSingleton(authenticator);
 
 var app = builder.Build();
@@ -330,6 +331,19 @@ app.MapPost("/api/pageframes/{captureId}", async (
     return Results.NoContent();
 });
 
+// Browser-side steps (extension requests, captures) are invisible to the server otherwise.
+app.MapPost("/api/diagnostics", (
+    HttpContext context, DiagnosticRequest input, ILogger<Program> logger) =>
+{
+    var owner = OwnerOf(context);
+    logger.LogInformation(
+        "companion_event session={Session} event={Event} detail={Detail}",
+        owner.SessionId,
+        Clip(input.Event, 64),
+        Clip(input.Detail, 1000));
+    return Results.NoContent();
+});
+
 app.MapPost("/api/end", async (
     HttpContext context, Broker service, CancellationToken cancellationToken) =>
 {
@@ -541,6 +555,10 @@ static string Text(string? value, string name, int maximum)
             $"{name} must contain 1-{maximum} characters.");
 }
 
+static string Clip(string? value, int maximum) =>
+    string.IsNullOrEmpty(value) ? "" :
+    (value.Length > maximum ? value[..maximum] : value).ReplaceLineEndings(" ");
+
 static string Uuid(string? value) =>
     Guid.TryParse(value, out _)
         ? value!
@@ -555,6 +573,10 @@ static async Task WriteErrorAsync(HttpContext context, Exception error)
     context.Response.Clear();
     if (error is ApiException apiError)
     {
+        context.RequestServices.GetRequiredService<ILogger<Program>>().Log(
+            apiError.StatusCode == 401 ? LogLevel.Information : LogLevel.Warning,
+            "request_rejected method={Method} path={Path} status={Status} code={Code} message={Message}",
+            context.Request.Method, context.Request.Path, apiError.StatusCode, apiError.Code, apiError.Message);
         context.Response.StatusCode = apiError.StatusCode;
         await context.Response.WriteAsJsonAsync(new
         {
@@ -591,6 +613,7 @@ static async Task WriteErrorAsync(HttpContext context, Exception error)
 
 public sealed record PairingRequest(string? PairingCode);
 public sealed record SharingRequest(bool Sharing);
+public sealed record DiagnosticRequest(string? Event, string? Detail);
 public sealed record CompleteRequest(string? Text);
 public sealed record FailureRequest(string? Message);
 public sealed record DeliveryRequest(string? Status);

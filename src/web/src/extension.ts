@@ -22,14 +22,26 @@ interface ExtensionResult {
   pages?: ExtensionPage[];
 }
 
+type Reporter = (event: string, detail: string) => void;
+let reporter: Reporter = () => undefined;
+
+/** Sends extension request outcomes to the broker logs. */
+export function setExtensionReporter(next: Reporter): void {
+  reporter = next;
+}
+
 export function extensionRequest(
   type: "list" | "select" | "capture" | "stop",
   options: { includeText?: boolean; tabId?: number; url?: string } = {},
 ): Promise<ExtensionResult> {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
+    const started = performance.now();
+    const elapsed = () => `${Math.round(performance.now() - started)}ms`;
+    reporter("extension_request", `type=${type}`);
     const timer = window.setTimeout(() => {
       window.removeEventListener("message", receive);
+      reporter("extension_timeout", `type=${type} after=${elapsed()} (no response from the extension)`);
       reject(new Error(type === "list"
         ? "Open the browser extension on this companion tab and choose Connect this support companion."
         : "The browser extension did not respond. Refresh this page and try again."));
@@ -41,6 +53,10 @@ export function extensionRequest(
       clearTimeout(timer);
       window.removeEventListener("message", receive);
       const result = event.data.result as ExtensionResult;
+      reporter(result?.ok ? "extension_ok" : "extension_error",
+        `type=${type} after=${elapsed()}${result?.ok ? "" : ` error=${result?.error ?? "unknown"}`}` +
+        (result?.pages ? ` pages=${result.pages.length}` : "") +
+        (result?.image ? ` image_chars=${result.image.length} overview_chars=${result.overview?.length ?? 0} text_chars=${result.pageText?.length ?? 0}` : ""));
       if (!result?.ok) reject(new Error(result?.error ?? "Page capture failed."));
       else resolve(result);
     }

@@ -161,7 +161,39 @@ function readPageText() {
   return out.replace(/\n{3,}/g, "\n\n").trim().slice(0, limit);
 }
 
+// Every capture step is bounded so a hang reports where it stopped instead of a silent timeout.
+function step(name, promise, ms = 4000) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Capture stuck at ${name} after ${ms}ms.`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Edge "sleeping tabs" and Chrome background throttling freeze hidden tabs, so scripts and
+// screenshots never complete. Try in the background first, then briefly show the tab and retry.
 async function capture(target, includeText) {
+  try {
+    return await captureOnce(target, includeText);
+  } catch (error) {
+    if (!String(error?.message).startsWith("Capture stuck")) throw error;
+    console.warn("capture stuck in background; retrying with the page in front", error.message);
+  }
+  const tab = await chrome.tabs.get(target.tabId);
+  const [previous] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+  await chrome.tabs.update(target.tabId, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 500));
+  try {
+    return await captureOnce(target, includeText);
+  } finally {
+    if (previous?.id && previous.id !== target.tabId) {
+      await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+    }
+  }
+}
+
+async function captureOnce(target, includeText) {
   if (!target || !allowedPage(target.url)) throw new Error("Select an allowed page again.");
   invalidated.delete(target.tabId);
   const tab = await chrome.tabs.get(target.tabId);
@@ -171,9 +203,11 @@ async function capture(target, includeText) {
   const debuggee = { tabId: target.tabId };
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, "1.3");
+    await step("debugger.attach", chrome.debugger.attach(debuggee, "1.3"));
     attached = true;
-    const metrics = await chrome.debugger.sendCommand(debuggee, "Page.getLayoutMetrics");
+    await chrome.debugger.sendCommand(debuggee, "Page.setWebLifecycleState", { state: "active" }).catch(() => {});
+    await chrome.debugger.sendCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+    const metrics = await step("Page.getLayoutMetrics", chrome.debugger.sendCommand(debuggee, "Page.getLayoutMetrics"));
     const size = metrics.cssContentSize;
     if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height) ||
         size.width < 1 || size.height < 1 || size.width > 16000 || size.height > 16000) {
@@ -181,10 +215,10 @@ async function capture(target, includeText) {
     }
     let pageText = "";
     if (includeText) {
-      const results = await chrome.scripting.executeScript({
+      const results = await step("readPageText", chrome.scripting.executeScript({
         target: { tabId: target.tabId },
         func: readPageText,
-      });
+      }));
       pageText = results[0]?.result;
       if (typeof pageText !== "string") throw new Error("Could not read page text.");
     }
@@ -194,21 +228,21 @@ async function capture(target, includeText) {
         viewport.clientWidth < 1 || viewport.clientHeight < 1) {
       throw new Error("Could not determine the visible page area.");
     }
-    const screenshot = await chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
+    const screenshot = await step("captureScreenshot(visible)", chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
       format: "jpeg", quality: 85, fromSurface: true,
       clip: {
         x: viewport.pageX, y: viewport.pageY,
         width: viewport.clientWidth, height: viewport.clientHeight,
         scale: Math.min(1, 1920 / Math.max(viewport.clientWidth, viewport.clientHeight)),
       },
-    });
-    const overview = includeText ? await chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
+    }), 6000);
+    const overview = includeText ? await step("captureScreenshot(overview)", chrome.debugger.sendCommand(debuggee, "Page.captureScreenshot", {
       format: "jpeg", quality: 75, fromSurface: true, captureBeyondViewport: true,
       clip: {
         x: 0, y: 0, width: size.width, height: size.height,
         scale: Math.min(1, 1920 / Math.max(size.width, size.height)),
       },
-    }) : null;
+    }), 6000) : null;
     const after = await chrome.tabs.get(target.tabId);
     const current = (await state()).target;
     if (invalidated.has(target.tabId) || after.status !== "complete" || after.url !== target.url ||
@@ -221,7 +255,7 @@ async function capture(target, includeText) {
     }
     return { image: screenshot.data, overview: overview?.data, contentType: "image/jpeg", pageText };
   } finally {
-    if (attached) await chrome.debugger.detach(debuggee);
+    if (attached) await chrome.debugger.detach(debuggee).catch(() => {});
   }
 }
 

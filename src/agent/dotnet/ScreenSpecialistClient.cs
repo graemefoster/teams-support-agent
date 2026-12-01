@@ -320,8 +320,13 @@ public sealed class ScreenSpecialistClient(
         return request;
     }
 
-    private static void EnsureSuccessResponse(HttpResponseMessage response)
+    private void EnsureSuccessResponse(HttpResponseMessage response)
     {
+        logger?.LogInformation(
+            "screen_specialist_http status={Status} agent_session={AgentSession} request_id={RequestId}",
+            (int)response.StatusCode,
+            Header(response, "x-agent-session-id"),
+            Header(response, "x-request-id"));
         if (!response.IsSuccessStatusCode)
         {
             throw new ModelException(
@@ -332,6 +337,9 @@ public sealed class ScreenSpecialistClient(
         }
     }
 
+    private static string Header(HttpResponseMessage response, string name) =>
+        response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() ?? "none" : "none";
+
     private void ThrowIfFailedResponse(JsonElement root, string sessionId, string commandId)
     {
         if (root.TryGetProperty("status", out var statusProp) &&
@@ -339,17 +347,29 @@ public sealed class ScreenSpecialistClient(
             string.Equals(statusProp.GetString(), "failed", StringComparison.OrdinalIgnoreCase))
         {
             string? errorCode = null;
+            string? errorMessage = null;
             if (root.TryGetProperty("error", out var errProp) &&
-                errProp.ValueKind == JsonValueKind.Object &&
-                errProp.TryGetProperty("code", out var codeProp) &&
-                codeProp.ValueKind == JsonValueKind.String)
+                errProp.ValueKind == JsonValueKind.Object)
             {
-                errorCode = codeProp.GetString();
+                if (errProp.TryGetProperty("code", out var codeProp) &&
+                    codeProp.ValueKind == JsonValueKind.String)
+                {
+                    errorCode = codeProp.GetString();
+                }
+                if (errProp.TryGetProperty("message", out var messageProp) &&
+                    messageProp.ValueKind == JsonValueKind.String)
+                {
+                    errorMessage = messageProp.GetString();
+                }
             }
+            var responseId = root.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                ? idProp.GetString()
+                : null;
 
             logger?.LogError(
-                "screen_specialist_failed session={Session} command={Command} code={Code}",
-                sessionId, commandId, errorCode ?? "unknown");
+                "screen_specialist_failed session={Session} command={Command} code={Code} response={ResponseId} message={Message}",
+                sessionId, commandId, errorCode ?? "unknown", responseId ?? "none",
+                errorMessage is null ? "none" : errorMessage[..Math.Min(errorMessage.Length, 500)]);
             throw new InvalidDataException(
                 $"The screen specialist response failed (code={errorCode ?? "unknown"}).");
         }

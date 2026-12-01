@@ -53,6 +53,11 @@ export class Api {
     catch { throw new Error("The support service returned an unreadable response. Please try again."); }
   }
 
+  /** Best-effort report of a browser-side step so it appears in the broker logs. */
+  diagnostic(event: string, detail = ""): void {
+    void this.post("/diagnostics", { event, detail: detail.slice(0, 1000) }).catch(() => undefined);
+  }
+
   post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     return this.request(path, {
       method: "POST",

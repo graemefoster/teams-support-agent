@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
 
 namespace TeamsSupport.Web;
@@ -10,8 +12,11 @@ public sealed class Broker(
     ISessionStore store,
     string tenantId,
     IScreenshotStore screenshots,
-    TimeSpan? captureTimeout = null)
+    TimeSpan? captureTimeout = null,
+    ILogger<Broker>? logger = null)
 {
+    private readonly ILogger<Broker> _log = logger ?? NullLogger<Broker>.Instance;
+
     private sealed record CaptureWaiter(
         string SessionId,
         string CommandId,
@@ -124,6 +129,9 @@ public sealed class Broker(
                 SHA256.HashData(Encoding.UTF8.GetBytes(pairingCode)));
             session.PairingExpires = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
             var command = Enqueue(session, text, analyze, activityId);
+            _log.LogInformation(
+                "session_bind session={Session} command={Command} analyze={Analyze} fresh={Fresh} sharing={Sharing} paired={Paired}",
+                session.Id, command.Id, analyze, fresh, session.Sharing, session.Paired);
             if (fresh)
             {
                 await store.CreateAsync(session, cancellationToken);
@@ -152,6 +160,7 @@ public sealed class Broker(
         await LockedAsync(async () =>
         {
             var value = await RedeemPairAsync(code, owner, cancellationToken);
+            _log.LogInformation("companion_redeemed session={Session}", value.Session.Id);
             var boundOwner = new Owner(
                 value.Session.TenantId, value.Session.UserId, value.Session.Id);
             return (boundOwner, PublicSession(value.Session));
@@ -178,6 +187,9 @@ public sealed class Broker(
         {
             var value = await OwnedAsync(owner, cancellationToken: cancellationToken);
             var session = value.Session;
+            _log.LogInformation(
+                "sharing_changed session={Session} sharing={Sharing} generation={Generation} pending_capture={Pending}",
+                session.Id, sharing, session.Generation, session.PendingCapture?.Id);
             session.Sharing = sharing;
             CaptureWaiter? waiter = null;
             if (!sharing)
@@ -239,6 +251,8 @@ public sealed class Broker(
                 throw ApiException.Conflict("Another command is running.");
             }
             command.Status = "running";
+            _log.LogInformation("command_claimed session={Session} command={Command} analyze={Analyze}",
+                id, commandId, command.Analyze);
             if (command.Analyze)
             {
                 ValidateRunning(value.Session, command);
@@ -258,6 +272,8 @@ public sealed class Broker(
             var command = FindCommand(value.Session, commandId);
             ValidateRunning(value.Session, command);
             command.Status = "done";
+            _log.LogInformation("command_completed session={Session} command={Command} chars={Chars}",
+                id, commandId, text.Length);
             AddEvent(value.Session, "assistant", text, "agent");
             TrimSession(value.Session, 1024);
             SessionStore.AssertSize(value.Session, 1024);
@@ -284,6 +300,8 @@ public sealed class Broker(
                 throw ApiException.Conflict("This command is no longer active.");
             }
             command.Status = "failed";
+            _log.LogWarning("command_failed session={Session} command={Command} message={Message}",
+                id, commandId, message);
             AddEvent(value.Session, "system", message, "agent");
             TrimSession(value.Session, 1024);
             var waiter = RemovePendingWaiter(value.Session);
@@ -323,6 +341,8 @@ public sealed class Broker(
                 return;
             }
             command.Delivery = status;
+            _log.LogInformation("command_delivery session={Session} command={Command} status={Status}",
+                id, commandId, status);
             if (status is "failed" or "uncertain")
             {
                 AddEvent(value.Session, "system",
@@ -344,6 +364,9 @@ public sealed class Broker(
         string? pageText = null,
         byte[]? overview = null)
     {
+        _log.LogInformation(
+            "frame_received session={Session} capture={Capture} generation={Generation} bytes={Bytes} type={Type} page_text_chars={PageText} overview_bytes={Overview}",
+            owner.SessionId, captureId, generation, bytes.Length, contentType, pageText?.Length, overview?.Length);
         if (pageText is { Length: > 20000 })
         {
             throw ApiException.Invalid("Page text must be at most 20,000 characters.");
@@ -443,6 +466,8 @@ public sealed class Broker(
                     address, new Frame(bytes, contentType, pageText, overview), cancellationToken);
                 session.PendingCapture = null;
                 await store.SaveAsync(value, cancellationToken);
+                _log.LogInformation("frame_stored session={Session} capture={Capture} command={Command}",
+                    session.Id, captureId, waiter.CommandId);
                 _waiters.Remove(captureId);
                 waiter.Timeout.Cancel();
                 waiter.Completion.TrySetResult(address);
@@ -524,6 +549,9 @@ public sealed class Broker(
             }
             if (!session.Paired || !session.Sharing)
             {
+                _log.LogWarning(
+                    "capture_rejected session={Session} command={Command} paired={Paired} sharing={Sharing}",
+                    id, commandId, session.Paired, session.Sharing);
                 throw ApiException.Conflict("Active sharing is required.");
             }
             if (session.PendingCapture is not null)
@@ -541,6 +569,9 @@ public sealed class Broker(
             _waiters[captureId] = new CaptureWaiter(
                 id, commandId, session.Generation, source, timeout);
             _ = ExpireCaptureAsync(captureId, timeout.Token);
+            _log.LogInformation(
+                "capture_requested session={Session} command={Command} capture={Capture} generation={Generation} timeout_s={Timeout}",
+                id, commandId, captureId, session.Generation, _captureTimeout.TotalSeconds);
             return source.Task;
         }, cancellationToken);
 
@@ -581,6 +612,9 @@ public sealed class Broker(
                 {
                     return;
                 }
+                _log.LogWarning(
+                    "capture_timeout session={Session} command={Command} capture={Capture} — no frame from the companion",
+                    waiter.SessionId, waiter.CommandId, captureId);
                 waiter.Completion.TrySetException(new ApiException(
                     408, "capture_timeout",
                     "No frame arrived. Keep the companion open and try again."));
