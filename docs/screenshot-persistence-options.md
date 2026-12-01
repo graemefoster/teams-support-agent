@@ -58,12 +58,19 @@ in whether any other website on the user's machine could reach them.
 | Native client application | Usually yes: a local HTTP or WebSocket port on `127.0.0.1` so the companion can call it. | Nothing by default. Any website the user opens can call `http://127.0.0.1:<port>`, so this is the classic local-listener attack. |
 
 A native client therefore needs one of these designs, not a bare localhost
-listener:
+listener. With the first design the companion app is not needed at all: the
+client's own sign-in binds it to the user's sessions.
 
-- **Outbound only (preferred).** The client opens no port. It signs in as the
-  user with Entra and connects out to the broker to receive capture requests
-  for that user's session. Requests are authenticated and bound to the
-  tenant, user and session like the companion's uploads.
+- **Outbound only (preferred). No companion app is needed.** The client opens
+  no port and signs in as the user with Entra. It keeps one outbound connection
+  to the broker (long-poll, SignalR or Web PubSub) and receives only the share
+  requests whose session matches its token's tenant and user. When the user
+  asks to share in Teams, the client shows its own consent prompt and window
+  picker, which replaces the companion's Share button. Screenshots go straight up
+  to the broker. The client calls the broker API and holds no storage
+  permissions. If the user is signed in on several devices, either the first
+  client to accept takes the session or the Teams card asks which device to
+  use.
 - **Browser native messaging.** The extension launches the client over stdio,
   and the browser lets only the extension IDs in the client's host manifest
   connect. No port is opened, but the extension is still required.
