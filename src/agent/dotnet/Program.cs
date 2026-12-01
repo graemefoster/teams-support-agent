@@ -12,6 +12,7 @@ using TeamsSupport.Agent;
 using IMiddleware = Microsoft.Agents.Builder.IMiddleware;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddSupportTelemetry();
 var settings = AgentSettings.Load(builder.Configuration);
 builder.AddPlayground(settings);
 var foundryHosted = !settings.Local &&

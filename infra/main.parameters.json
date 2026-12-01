@@ -8,6 +8,7 @@
     "agentPrincipalId": {"value": "${AGENT_SUPPORT_AGENT_INSTANCE_IDENTITY_PRINCIPAL_ID}"},
     "apiClientId": {"value": "${API_CLIENT_ID}"},
     "screenSpecialistUrl": {"value": "${SCREEN_SPECIALIST_URL}"},
+    "screenSpecialistPrincipalId": {"value": "${AGENT_SCREEN_SPECIALIST_INSTANCE_IDENTITY_PRINCIPAL_ID}"},
     "environmentName": {"value": "${AZURE_ENV_NAME}"}
   }
 }

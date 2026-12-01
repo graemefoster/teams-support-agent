@@ -13,6 +13,7 @@ param publicUrl string
 param screenSpecialistUrl string
 param modelDeployment string = 'gpt-5.4'
 param environmentName string = ''
+param appInsightsName string
 
 var suffix = uniqueString(resourceGroup().id, 'teams-support')
 
@@ -32,6 +33,10 @@ resource foundry 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' existing = {
   parent: foundry
   name: projectName
+}
+
+resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: appInsightsName
 }
 
 resource webApp 'Microsoft.Web/sites@2023-12-01' = {
@@ -74,6 +79,7 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
         { name: 'Connections__ServiceConnection__Settings__AuthType', value: 'UserManagedIdentity' }
         { name: 'Connections__ServiceConnection__Settings__ClientId', value: identity.properties.clientId }
         { name: 'Connections__ServiceConnection__Settings__AuthorityEndpoint', value: '${environment().authentication.loginEndpoint}${tenantId}' }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
         { name: 'SCM_DO_BUILD_DURING_DEPLOYMENT', value: 'false' }
         { name: 'ENABLE_ORYX_BUILD', value: 'false' }
       ]
@@ -102,6 +108,18 @@ resource specialistAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' =
     principalId: identity.properties.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', azureAiUserRoleId)
+  }
+}
+
+var monitoringMetricsPublisherRoleId = '3913510d-42f4-4e42-8a64-420c390055eb'
+
+resource telemetryPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(appInsights.id, identity.id, monitoringMetricsPublisherRoleId)
+  scope: appInsights
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', monitoringMetricsPublisherRoleId)
   }
 }
 

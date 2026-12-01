@@ -7,6 +7,8 @@ also share a selected BBC page and its visible text for analysis.
 
 Live discoveries, known integration quirks, and the distinction between proven
 behavior and pending checks are recorded in [Integration findings](docs/integration-findings.md).
+Stored data, retention and Application Insights telemetry are listed in
+[Where data is persisted](docs/data-and-telemetry.md).
 
 ## Architecture diagram
 

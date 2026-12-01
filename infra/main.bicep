@@ -7,6 +7,7 @@ param agentPrincipalId string = ''
 param apiClientId string = ''
 param screenSpecialistUrl string = ''
 param environmentName string = ''
+param screenSpecialistPrincipalId string = ''
 
 var suffix = uniqueString(resourceGroup().id, 'teams-support')
 
@@ -87,7 +88,8 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     minimumTlsVersion: 'TLS1_2'
     allowBlobPublicAccess: false
     allowSharedKeyAccess: false
-    publicNetworkAccess: 'Enabled'
+    // Reached only through pe-storage-table/pe-storage-blob from the VNet-integrated broker.
+    publicNetworkAccess: 'Disabled'
     supportsHttpsTrafficOnly: true
   }
 }
@@ -127,6 +129,17 @@ output PUBLIC_URL string = publicUrl
 output STORAGE_ACCOUNT_URL string = 'https://${storage.name}.table.${environment().suffixes.storage}'
 output SERVICE_BROKER_RESOURCE_NAME string = webApp.name
 
+module monitoring 'monitoring.bicep' = {
+  name: 'monitoring'
+  params: {
+    location: location
+    publisherPrincipalIds: [ identity.properties.principalId, screenSpecialistPrincipalId ]
+  }
+}
+
+output APPLICATIONINSIGHTS_CONNECTION_STRING string = monitoring.outputs.APPLICATIONINSIGHTS_CONNECTION_STRING
+output APPLICATIONINSIGHTS_RESOURCE_ID string = monitoring.outputs.APPLICATIONINSIGHTS_RESOURCE_ID
+
 module orchestrator 'orchestrator.bicep' = if (!empty(apiClientId) && !empty(screenSpecialistUrl)) {
   name: 'orchestrator'
   params: {
@@ -137,6 +150,7 @@ module orchestrator 'orchestrator.bicep' = if (!empty(apiClientId) && !empty(scr
     publicUrl: publicUrl
     screenSpecialistUrl: screenSpecialistUrl
     environmentName: environmentName
+    appInsightsName: monitoring.outputs.APPLICATIONINSIGHTS_NAME
   }
 }
 

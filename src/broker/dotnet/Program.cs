@@ -7,6 +7,7 @@ using Microsoft.Extensions.FileProviders;
 using TeamsSupport.Web;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddSupportTelemetry();
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Limits.MaxRequestBodySize = 4 * 1024 * 1024;
