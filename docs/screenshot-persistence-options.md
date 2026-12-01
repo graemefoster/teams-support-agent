@@ -45,3 +45,30 @@ extension has not been tested against a managed device.
 Conclusion: anything beyond user-picked pixels depends on the `debugger`
 extension, which is likely to be blocked by central policy. A properly deployed
 client application is the reliable path for a production rollout.
+
+### How each method receives a capture request
+
+A capture request must only ever come from the companion. The methods differ
+in whether any other website on the user's machine could reach them.
+
+| Capture method | Listens for requests? | What stops a malicious website triggering a capture |
+|---|---|---|
+| Companion `getDisplayMedia()` | No. It runs inside the companion page. | The browser's own share picker: only the page that asked receives the stream, and only after the user picks a surface. |
+| Browser extension (current) | No. It has no `externally_connectable` entry, so web pages cannot message it directly. | Its bridge script is injected only into the companion origin the user paired from the extension popup and granted host permission for. Every request is rechecked against the paired tab, top frame and origin. Targets are limited to allow-listed HTTPS pages. |
+| Native client application | Usually yes: a local HTTP or WebSocket port on `127.0.0.1` so the companion can call it. | Nothing by default. Any website the user opens can call `http://127.0.0.1:<port>`, so this is the classic local-listener attack. |
+
+A native client therefore needs one of these designs, not a bare localhost
+listener:
+
+- **Outbound only (preferred).** The client opens no port. It signs in as the
+  user with Entra and connects out to the broker to receive capture requests
+  for that user's session. Requests are authenticated and bound to the
+  tenant, user and session like the companion's uploads.
+- **Browser native messaging.** The extension launches the client over stdio,
+  and the browser lets only the extension IDs in the client's host manifest
+  connect. No port is opened, but the extension is still required.
+- **A localhost listener, only if unavoidable.** Reject requests whose `Origin`
+  is not the companion, and require a per-session pairing secret that the user
+  confirms in the client. Browser
+  [Private Network Access](https://developer.chrome.com/blog/private-network-access-preflight)
+  preflights help but are not enough on their own.
